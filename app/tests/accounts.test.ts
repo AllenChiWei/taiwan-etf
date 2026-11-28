@@ -77,3 +77,36 @@ test('美股個股 k:"stock" 在 mergeByCode 與 addHolding 均保留，舊美�
   const added = addHolding(list, { code: 'ANT', shares: 3, m: 'us', k: 'stock', acct: '帳戶A' });
   assert.deepEqual(added[0], { code: 'ANT', shares: 13, m: 'us', k: 'stock', acct: '帳戶A' });
 });
+
+test('同代號美股跨帳戶合併與重複加入時，ETF 身分優先於誤標的 k:"stock"', () => {
+  // 帳戶A 舊紀錄誤存 QQQ 為 k:'stock'，帳戶B 為正常美股 ETF → 合併後清掉 k
+  assert.deepEqual(
+    mergeByCode([
+      { code: 'QQQ', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'QQQ', shares: 5, m: 'us', acct: '帳戶B' },
+    ]),
+    [{ code: 'QQQ', m: 'us', shares: 15 }],
+  );
+  // 反向順序同樣以 ETF 為主，不被舊 k:'stock' 污染
+  assert.deepEqual(
+    mergeByCode([
+      { code: 'QQQ', shares: 5, m: 'us', acct: '帳戶B' },
+      { code: 'qqq', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+    ]),
+    [{ code: 'QQQ', m: 'us', shares: 15 }],
+  );
+
+  // 同帳戶原本誤存 k:'stock'，再從美股 ETF 加碼時清除舊 k
+  const healed = addHolding(
+    [{ code: 'QQQ', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' }],
+    { code: 'QQQ', shares: 5, m: 'us', acct: '帳戶A' },
+  );
+  assert.deepEqual(healed, [{ code: 'QQQ', shares: 15, m: 'us', acct: '帳戶A' }]);
+
+  // 雙方都是真實美股個股時保留 k:'stock' 並正規化代號大寫
+  const stockMerged = addHolding(
+    [{ code: 'ANT', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' }],
+    { code: 'ant', shares: 2, m: 'us', k: 'stock', acct: '帳戶A' },
+  );
+  assert.deepEqual(stockMerged, [{ code: 'ANT', shares: 12, m: 'us', k: 'stock', acct: '帳戶A' }]);
+});

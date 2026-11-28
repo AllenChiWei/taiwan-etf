@@ -8,7 +8,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useEtfData } from '../context/AppContext';
-import { fetchEtfDividends, fetchStockDividends, fetchUsStocks } from '../api/extras';
+import {
+  cachedUsEtfHoldings,
+  fetchEtfDividends,
+  fetchStockDividends,
+  fetchUsEtfHoldings,
+  fetchUsStocks,
+} from '../api/extras';
 import {
   fetchTaiexPrices,
   fetchTaiexTotalReturn,
@@ -19,6 +25,12 @@ import {
 import { fetchUsDataset } from '../api/usEtfs';
 import { holdingLinkKind } from '../lib/active';
 import type { EtfDividendData, StockDividendData } from '../lib/dividend';
+import {
+  collectUsEtfCodes,
+  isTwEtfCode,
+  normalizeHoldings,
+  normalizeHoldingsLog,
+} from '../lib/holdingIdentity';
 import {
   HOLDINGS_KEY,
   HOLDINGS_LOG_KEY,
@@ -31,6 +43,7 @@ import {
 } from '../lib/holdingsLog';
 import { parseStoredHoldings } from '../lib/portfolioXray';
 import { deriveUsDividends, type UsPriceRow } from '../lib/usDividend';
+import type { UsEtfHoldingsData } from '../lib/usEtfHoldings';
 import { usStockNameMap, type UsStocksDataset } from '../lib/usStocks';
 import {
   buildBenchmarkComparison,
@@ -803,6 +816,7 @@ export function PortfolioValue({ onGoPlan }: { onGoPlan: () => void }) {
   const [stockDivs, setStockDivs] = useState<StockDividendData | null>(null);
   const [etfDivs, setEtfDivs] = useState<EtfDividendData | null>(null);
   const [usDataset, setUsDataset] = useState<UsEtfDataset | null>(null);
+  const [usHoldings, setUsHoldings] = useState<UsEtfHoldingsData | null>(() => cachedUsEtfHoldings() ?? null);
   const [usStocks, setUsStocks] = useState<UsStocksDataset | null>(null);
 
   // 加權指數（未含息／含息報酬指數）比較狀態，僅進入本分頁且有持股時抓
@@ -847,9 +861,9 @@ export function PortfolioValue({ onGoPlan }: { onGoPlan: () => void }) {
   const twCodes = useMemo(() => assets.filter(a => a.m !== 'us').map(a => a.code), [assets]);
   const usCodes = useMemo(() => assets.filter(a => a.m === 'us').map(a => a.code), [assets]);
   const etfCodeSet = useMemo(() => new Set(etfData.etfs.map(e => e.code)), [etfData.etfs]);
-  const hasTwEtf = useMemo(() => twCodes.some(c => etfCodeSet.has(c)), [twCodes, etfCodeSet]);
-  const hasTwStock = useMemo(() => twCodes.some(c => !etfCodeSet.has(c)), [twCodes, etfCodeSet]);
-  const hasUsEtf = useMemo(() => assets.some(a => a.m === 'us' && a.k !== 'stock'), [assets]);
+  const hasTwEtf = useMemo(() => twCodes.some(c => isTwEtfCode(c, etfCodeSet)), [twCodes, etfCodeSet]);
+  const hasTwStock = useMemo(() => twCodes.some(c => !isTwEtfCode(c, etfCodeSet)), [twCodes, etfCodeSet]);
+  const hasUsAny = usCodes.length > 0;
   const hasUsStock = useMemo(() => assets.some(a => a.m === 'us' && a.k === 'stock'), [assets]);
 
   const totalRequests = twCodes.length + usCodes.length + (usCodes.length > 0 ? 1 : 0);
@@ -976,14 +990,33 @@ export function PortfolioValue({ onGoPlan }: { onGoPlan: () => void }) {
     if (hasTwStock) {
       fetchStockDividends(ac.signal).then(d => { if (!ac.signal.aborted) setStockDivs(d); }).catch(() => {});
     }
-    if (hasUsEtf) {
+    if (hasUsAny) {
       fetchUsDataset(ac.signal).then(d => { if (!ac.signal.aborted) setUsDataset(d); }).catch(() => {});
+      fetchUsEtfHoldings().then(d => { if (!ac.signal.aborted) setUsHoldings(d); }).catch(() => {});
     }
     if (hasUsStock) {
       fetchUsStocks().then(d => { if (!ac.signal.aborted && d) setUsStocks(d); }).catch(() => {});
     }
     return () => ac.abort();
-  }, [assetsKey, hasTwEtf, hasTwStock, hasUsEtf, hasUsStock]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [assetsKey, hasTwEtf, hasTwStock, hasUsAny, hasUsStock]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const usEtfCodes = useMemo(() => {
+    const map = usDataset ? new Map(usDataset.etfs.map(e => [e.code, e.name] as const)) : null;
+    return collectUsEtfCodes(map, usHoldings);
+  }, [usDataset, usHoldings]);
+
+  // 舊持股或變動紀錄裡若有已知美股 ETF 被誤標為 k:'stock'，進入市值走勢時一併修正並回存 localStorage
+  useEffect(() => {
+    if (usEtfCodes.size === 0) return;
+    const nextH = normalizeHoldings(local.holdings, usEtfCodes);
+    const nextL = normalizeHoldingsLog(local.log, usEtfCodes);
+    if (!nextH.changed && !nextL.changed) return;
+    setLocal({ holdings: nextH.entries, log: nextL.log });
+    try {
+      if (nextH.changed) localStorage.setItem(HOLDINGS_KEY, JSON.stringify(nextH.entries));
+      if (nextL.changed) localStorage.setItem(HOLDINGS_LOG_KEY, JSON.stringify(nextL.log));
+    } catch { /* 忽略 */ }
+  }, [local, usEtfCodes]);
 
   // 切換期間時清掉舊的索引鎖定，避免越界
   useEffect(() => {
@@ -1399,7 +1432,7 @@ export function PortfolioValue({ onGoPlan }: { onGoPlan: () => void }) {
                   <>
                     <ul className="mt-1.5 space-y-1">
                       {pinnedRow.changes.map(c => {
-                        const isTwEtf = c.m !== 'us' && etfCodeSet.has(c.code);
+                        const isTwEtf = c.m !== 'us' && isTwEtfCode(c.code, etfCodeSet);
                         const isTwStock = c.m !== 'us' && !isTwEtf && holdingLinkKind(c.code) === 'stock';
                         return (
                           <li key={c.key} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">

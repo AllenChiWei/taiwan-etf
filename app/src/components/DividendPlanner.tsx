@@ -16,20 +16,39 @@ import {
   seriesFromStock, withUpcoming,
   type HoldingProjection, type ProjectionWithUpcoming, type StockDividendData, type EtfDividendData, type YieldData,
 } from '../lib/dividend';
-import { fetchStockDividends, fetchEtfDividends, fetchYields, fetchCalendar, fetchDivMix, fetchUsStocks } from '../api/extras';
+import {
+  cachedUsEtfHoldings,
+  fetchStockDividends,
+  fetchEtfDividends,
+  fetchYields,
+  fetchCalendar,
+  fetchDivMix,
+  fetchUsEtfHoldings,
+  fetchUsStocks,
+} from '../api/extras';
 import type { DivMixData } from '../lib/monthlyIncome';
 import { upcomingByCode, dayLabel, type CalendarData } from '../lib/calendar';
 import { useDataset } from '../hooks/useDataset';
 import { useUsDataset } from '../hooks/useUsDataset';
 import { fetchUsPrices, fetchUsdTwd } from '../api/finmind';
 import { seriesFromUs, type UsPriceRow } from '../lib/usDividend';
+import type { UsEtfHoldingsData } from '../lib/usEtfHoldings';
 import { usStockNameMap, type UsStocksDataset } from '../lib/usStocks';
 import type { CalcIndex, CalcSeries } from '../lib/backtest';
 import {
   accountList, withAccounts, nextAccountName, mergeByCode, renameAccount, removeAccount,
-  addHolding,
+  addHolding, type AcctEntry,
 } from '../lib/accounts';
 import { buildDividendOptions, buildDividendTailOption } from '../lib/dividendOptions';
+import {
+  collectUsEtfCodes,
+  isKnownUsEtf,
+  isTwEtfCode,
+  normalizeHoldingCode,
+  normalizeHoldings,
+  normalizeHoldingsLog,
+  resolveUsHoldingIsStock,
+} from '../lib/holdingIdentity';
 import {
   HOLDINGS_LOG_KEY,
   ensureHoldingsLog,
@@ -38,6 +57,7 @@ import {
   taipeiDate,
   type HoldingsSnapshot,
 } from '../lib/holdingsLog';
+import { parseStoredHoldings } from '../lib/portfolioXray';
 
 const STORAGE_KEY = 'twetf.holdings';
 /** 帳戶名稱與順序。持股的 acct 欄位記配息進哪個帳戶（lib/accounts.ts）。 */
@@ -53,7 +73,7 @@ const money = (v: number) => nf0.format(Math.round(v));
 /** m='us' 是美股（代號可能跟台股撞名以外，也決定要不要走匯率換算）；
     k='stock' 標記美股個股（ETF 不加 k，與舊資料相容）。
     acct 是配息進哪個帳戶；舊資料沒有，載入時歸到第一個帳戶。 */
-interface Entry { code: string; shares: number; m?: 'us'; k?: 'stock'; acct?: string }
+type Entry = AcctEntry;
 
 function loadAccounts(): string[] {
   try {
@@ -66,27 +86,7 @@ function loadAccounts(): string[] {
 
 function loadHoldings(): Entry[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const v: unknown = JSON.parse(raw);
-    if (!Array.isArray(v)) return [];
-    const out: Entry[] = [];
-    for (const x of v) {
-      if (typeof x !== 'object' || x === null) continue;
-      const o = x as Record<string, unknown>;
-      if (typeof o.code !== 'string' || !o.code.trim()
-        || typeof o.shares !== 'number' || !Number.isFinite(o.shares)) {
-        continue;
-      }
-      const item: Entry = { code: o.code.trim(), shares: o.shares };
-      if (o.m === 'us') {
-        item.m = 'us';
-        if (o.k === 'stock') item.k = 'stock';
-      }
-      if (typeof o.acct === 'string' && o.acct.trim()) item.acct = o.acct.trim();
-      out.push(item);
-    }
-    return out;
+    return parseStoredHoldings(localStorage.getItem(STORAGE_KEY));
   } catch {
     return [];
   }
@@ -200,6 +200,28 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
   const usDataset = useUsDataset();
   const usNames = useMemo(() => new Map(usDataset.status === 'ready'
     ? usDataset.data.etfs.map(e => [e.code, e.name] as const) : []), [usDataset]);
+  const [usHoldings, setUsHoldings] = useState<UsEtfHoldingsData | null>(() => cachedUsEtfHoldings() ?? null);
+  useEffect(() => {
+    if (cachedUsEtfHoldings() !== undefined) return;
+    let alive = true;
+    fetchUsEtfHoldings()
+      .then(d => { if (alive) setUsHoldings(d); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const usEtfCodes = useMemo(() => collectUsEtfCodes(usNames, usHoldings), [usNames, usHoldings]);
+  // 舊資料若把已知美股 ETF（例：QQQ、QQQI、GLD）存成 k:'stock'，名單載入後自動修正並回存 localStorage
+  useEffect(() => {
+    if (usEtfCodes.size === 0) return;
+    setEntries(prev => {
+      const res = normalizeHoldings(prev, usEtfCodes);
+      return res.changed ? res.entries : prev;
+    });
+    setHoldingsLog(prev => {
+      const res = normalizeHoldingsLog(prev, usEtfCodes);
+      return res.changed ? res.log : prev;
+    });
+  }, [usEtfCodes]);
   const [usStocks, setUsStocks] = useState<UsStocksDataset | null>(null);
   const usStocksLoadedRef = useRef(false);
   const ensureUsStocks = useCallback(() => {
@@ -207,7 +229,7 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
     usStocksLoadedRef.current = true;
     fetchUsStocks().then(d => { if (d) setUsStocks(d); }).catch(() => {});
   }, []);
-  const hasUsStock = entries.some(e => e.m === 'us' && e.k === 'stock');
+  const hasUsStock = entries.some(e => resolveUsHoldingIsStock(e, usEtfCodes));
   useEffect(() => {
     if (hasUsStock) ensureUsStocks();
   }, [hasUsStock, ensureUsStocks]);
@@ -350,11 +372,12 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
   const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
   const usSet = useMemo(() => new Set(usKey ? usKey.split(',') : []), [usKey]);
   const usEtfSet = useMemo(
-    () => new Set(entries.filter(e => e.m === 'us' && e.k !== 'stock').map(e => e.code)),
-    [entries],
+    () => new Set(entries.filter(e => e.m === 'us' && !resolveUsHoldingIsStock(e, usEtfCodes)).map(e => e.code)),
+    [entries, usEtfCodes],
   );
   /** 配息來源分類：美股、台股個股（全算股利所得）、ETF（用集保公告的組成）。總帳戶與各帳戶的月份明細共用 */
   const kindOf = (code: string): 'etf' | 'stock' | 'us' => (usSet.has(code) ? 'us'
+    : isTwEtfCode(code) ? 'etf'
     : index.codes[code]?.kind === 'stock' || (stockDivs?.stocks[code] && !(code in index.codes)) ? 'stock' : 'etf');
   /** 加了卻算不出來的美股：抓不到日價或匯率。不說的話它們會安靜地從畫面消失 */
   const usProblems = usCodes.flatMap(c => {
@@ -371,6 +394,7 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
   // 還沒配過息的也列（站主要求）：持股先記著，之後有除息紀錄就自動算進來。
   // 已持有的代號也不排除（lib/dividendOptions.ts）：方便加到別的帳戶或在同帳戶加碼，
   // 改在提示文字標示已持有帳戶與股數。
+  const usEtfsLoading = usDataset.status === 'loading';
   const options = useMemo(
     () => buildDividendOptions({
       indexCodes: index.codes,
@@ -381,21 +405,32 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
       etfDivs,
       usNames,
       usStocks,
+      usHoldings,
+      usEtfsLoading,
     }),
-    [index.codes, entries, acct, stockDivs, newEtfs, etfDivs, usNames, usStocks],
+    [index.codes, entries, acct, stockDivs, newEtfs, etfDivs, usNames, usStocks, usHoldings, usEtfsLoading],
   );
 
   // 清單裡沒有、但長得像美股代號（英數、可含 .／-，1～6 碼）時，於選單最末端提供直接向 FinMind 查詢
   const tailOption = useMemo(
-    () => buildDividendTailOption({ searchQuery, usNames, usStockNames, entries, acct }),
-    [searchQuery, usNames, usStockNames, entries, acct],
+    () => buildDividendTailOption({
+      searchQuery,
+      usNames,
+      usStockNames,
+      usHoldings,
+      usEtfsLoading,
+      entries,
+      acct,
+    }),
+    [searchQuery, usNames, usStockNames, usHoldings, usEtfsLoading, entries, acct],
   );
 
   const add = useCallback(async () => {
     if (!pick || !(shares > 0) || adding) return;
     setAddError('');
     if (pick.startsWith('ussc:')) {
-      const code = pick.slice(5);
+      const code = normalizeHoldingCode(pick.slice(5));
+      const isEtf = isKnownUsEtf(code, usEtfCodes);
       setAdding(true);
       try {
         const r = await fetchUsPrices(code);
@@ -404,7 +439,12 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
           return;
         }
         setUsRows(prev => new Map(prev).set(code, r));
-        updateEntries(prev => addHolding(prev, { code, shares, m: 'us' as const, k: 'stock' as const, acct }));
+        updateEntries(prev => addHolding(
+          prev,
+          isEtf
+            ? { code, shares, m: 'us' as const, acct }
+            : { code, shares, m: 'us' as const, k: 'stock' as const, acct },
+        ));
         setPick('');
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -415,14 +455,22 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
       return;
     }
     if (pick.startsWith('uss:')) {
-      updateEntries(prev => addHolding(prev, { code: pick.slice(4), shares, m: 'us' as const, k: 'stock' as const, acct }));
+      const code = normalizeHoldingCode(pick.slice(4));
+      const isEtf = isKnownUsEtf(code, usEtfCodes);
+      updateEntries(prev => addHolding(
+        prev,
+        isEtf
+          ? { code, shares, m: 'us' as const, acct }
+          : { code, shares, m: 'us' as const, k: 'stock' as const, acct },
+      ));
       setPick('');
       return;
     }
     updateEntries(prev => addHolding(prev, pick.startsWith('us:')
-      ? { code: pick.slice(3), shares, m: 'us' as const, acct } : { code: pick, shares, acct }));
+      ? { code: normalizeHoldingCode(pick.slice(3)), shares, m: 'us' as const, acct }
+      : { code: normalizeHoldingCode(pick), shares, acct }));
     setPick('');
-  }, [pick, shares, acct, adding, updateEntries]);
+  }, [pick, shares, acct, adding, updateEntries, usEtfCodes]);
 
   const newAccount = () => {
     const name = nextAccountName(accounts);
@@ -561,14 +609,16 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
               ))}
             </div>
             <HoldingsSync entries={entries} accounts={accounts} holdingsLog={holdingsLog} onLoad={(hold, accs, remoteLog) => {
-              const list = accountList(accs, hold);
-              const nextHoldings = withAccounts(hold, list[0]);
+              const normalizedHold = normalizeHoldings(hold, usEtfCodes).entries;
+              const normalizedLog = normalizeHoldingsLog(remoteLog, usEtfCodes).log;
+              const list = accountList(accs, normalizedHold);
+              const nextHoldings = withAccounts(normalizedHold, list[0]);
               entriesRef.current = nextHoldings;
               setAccounts(list);
               setEntries(nextHoldings);
               setHoldingsLog(
-                remoteLog.length > 0
-                  ? remoteLog
+                normalizedLog.length > 0
+                  ? normalizedLog
                   : ensureHoldingsLog([], nextHoldings, taipeiDate()),
               );
               setAcct(list[0]);

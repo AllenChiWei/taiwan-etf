@@ -34,6 +34,12 @@ import {
   TW_ADR_TO_TW,
 } from './shareClassAlias.ts';
 import type { StockDividendData, YieldData } from './dividend.ts';
+import {
+  collectUsEtfCodes,
+  isTwEtfCode,
+  normalizeHoldings,
+  resolveUsHoldingIsStock,
+} from './holdingIdentity.ts';
 
 export {
   formatUsHoldingsSource,
@@ -305,8 +311,6 @@ export interface PortfolioXrayResult {
   /** 直接持有標的（台股 ETF ＋ 台股個股）的投組佔比表，供行事曆與重訊比對 */
   directWeights: ReadonlyMap<string, { name: string; kind: HoldingKind; pct: number }>;
 }
-
-const ETF_CODE_RE = /^00\d{2,4}[A-Z]?$/;
 
 function isDerivativeSec(sec: string | undefined): boolean {
   return sec === 'cat-leveraged' || sec === 'cat-futures' || sec === 'cat-leveraged-futures';
@@ -882,7 +886,8 @@ export function etfTopHoldings(input: EtfTopHoldingsInput): EtfHoldingsResult {
  * - 主動式 ETF 的期貨部位（含 TX／WTX 等）與公會月報的債券／國外掛牌 ETF 不計為個股曝險。
  */
 export function buildPortfolioXray(input: PortfolioXrayInput): PortfolioXrayResult {
-  const merged = mergeByCode(input.holdings);
+  const usEtfCodes = collectUsEtfCodes(input.usNames, input.usHoldings);
+  const merged = mergeByCode(normalizeHoldings(input.holdings, usEtfCodes).entries);
   const etfMap = new Map(input.etfs.map(e => [e.code, e] as const));
   const isinLookup = resolveIsinTickerMap(input.isinMap);
 
@@ -902,11 +907,11 @@ export function buildPortfolioXray(input: PortfolioXrayInput): PortfolioXrayResu
   for (const h of merged) {
     if (!(h.shares > 0)) continue;
     if (h.m === 'us') {
-      const isStock = h.k === 'stock';
+      const isStock = resolveUsHoldingIsStock(h, usEtfCodes);
       const kind: HoldingKind = isStock ? 'us-stock' : 'us';
       const name = isStock
         ? (input.usStockNames?.get(h.code) ?? input.usNames?.get(h.code) ?? h.code)
-        : (input.usNames?.get(h.code) ?? h.code);
+        : (input.usNames?.get(h.code) ?? input.usStockNames?.get(h.code) ?? h.code);
       const price = input.usPricesTwd?.get(h.code) ?? null;
       const validPrice = price !== null && Number.isFinite(price) && price > 0 ? price : null;
       const value = validPrice !== null ? validPrice * h.shares : null;
@@ -918,7 +923,7 @@ export function buildPortfolioXray(input: PortfolioXrayInput): PortfolioXrayResu
     }
 
     const etfMeta = etfMap.get(h.code);
-    const isEtf = Boolean(etfMeta) || ETF_CODE_RE.test(h.code);
+    const isEtf = Boolean(etfMeta) || isTwEtfCode(h.code);
     if (isEtf) {
       const name = etfMeta?.name ?? input.active?.etfs[h.code]?.name ?? h.code;
       const rawPx = input.yields?.yields[h.code]?.price ?? null;

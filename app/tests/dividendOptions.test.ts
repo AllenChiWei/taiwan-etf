@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { addHolding, type AcctEntry } from '../src/lib/accounts.ts';
 import type { CalcIndex } from '../src/lib/backtest.ts';
 import type { EtfDividendData, StockDividendData } from '../src/lib/dividend.ts';
+import type { UsEtfHoldingsData } from '../src/lib/usEtfHoldings.ts';
 import type { UsStocksDataset } from '../src/lib/usStocks.ts';
 import {
   buildDividendOptions,
@@ -227,5 +228,156 @@ test('跨帳戶新增與同帳戶加碼後股數合併，選單註記同步反�
   assert.equal(
     getQqqiHint('國泰'),
     'NEOS Nasdaq-100 High Income ETF・已持有 100 股（國泰），加入會加到原本股數',
+  );
+});
+
+test('同代號不重複出現在選單：美股 ETF 統一歸美股 ETF、台股 00 開頭不歸個股', () => {
+  const usNames = new Map<string, string>([
+    ['QQQ', 'Invesco QQQ Trust'],
+    ['GLD', 'SPDR Gold Shares'],
+  ]);
+  const usHoldings: UsEtfHoldingsData = {
+    meta: { updated: '2026-11-28' },
+    etfs: {
+      QQQ: { asof: '2026-11-25', src: 'Invesco 官網', basis: 'full', rows: [['NVDA', 'NVIDIA', 8]] },
+      QQQI: { asof: '2026-11-30', src: 'NEOS 官網', basis: 'top25', rows: [['NVDA', 'NVIDIA', 10]] },
+    },
+  };
+  // 模擬 us_stocks.json 混入 QQQ／GLD（例：FinMind Subsector 標為 Trust/ETV）與重複代號
+  const dirtyUsStocks: UsStocksDataset = {
+    meta: { updated: '2026-11-28', source: 'test' },
+    stocks: [
+      { code: 'QQQ', name: 'Invesco QQQ Trust', mcap: 3e11 },
+      { code: 'QQQI', name: 'NEOS Nasdaq-100 High Income ETF', mcap: 5e9 },
+      { code: 'GLD', name: 'SPDR Gold Shares', mcap: 7e10 },
+      { code: 'TSM', name: 'Taiwan Semiconductor Manufacturing', mcap: 9e11 },
+      { code: 'GOOG', name: 'Alphabet Inc', mcap: 2e12 },
+      { code: 'goog', name: 'Alphabet Inc dup', mcap: 2e12 },
+    ],
+  };
+  const dirtyStockDivs: StockDividendData = {
+    meta: { updated: '2026-11-28', source: 'test', note: '' },
+    stocks: {
+      ...STOCK_DIVS.stocks,
+      '0050': { n: '誤列台股ETF', m: 'twse', c: 100, ev: [] },
+      '00988A': { n: '主動統一全球創新', m: 'twse', c: 20, ev: [] },
+    },
+  };
+
+  const opts = buildDividendOptions({
+    indexCodes: INDEX_CODES,
+    entries: [],
+    acct: '帳戶A',
+    stockDivs: dirtyStockDivs,
+    newEtfs: NEW_ETFS,
+    etfDivs: ETF_DIVS,
+    usNames,
+    usStocks: dirtyUsStocks,
+    usHoldings,
+    cutoff: '2025-08-01',
+  });
+
+  // QQQ、QQQI、GLD 各只出現一次，且皆歸在「美股 ETF」（絕不出現 uss:）
+  for (const etfCode of ['QQQ', 'QQQI', 'GLD']) {
+    const matched = opts.filter(o => o.label === etfCode);
+    assert.equal(matched.length, 1, `${etfCode} 不應在選單重複出現`);
+    assert.equal(matched[0].group, '美股 ETF');
+    assert.equal(matched[0].value, `us:${etfCode}`);
+  }
+
+  // GOOG 去重後只出現一次於「美股個股」，TSM 正常在「美股個股」
+  assert.equal(opts.filter(o => o.label === 'GOOG').length, 1);
+  assert.equal(opts.find(o => o.label === 'GOOG')?.value, 'uss:GOOG');
+  assert.equal(opts.find(o => o.label === 'TSM')?.value, 'uss:TSM');
+
+  // 台股 00 開頭代號不應出現在「個股」
+  assert.equal(opts.filter(o => o.label === '0050').length, 1);
+  assert.equal(opts.find(o => o.label === '0050')?.group, 'ETF');
+  assert.equal(opts.some(o => o.label === '00988A' && o.group === '個股'), false);
+
+  // tailOption：已在 usNames、usHoldings 或 usStockNames 裡的代號不出現直接查詢；ANT 不在名單時才出現
+  const usStockNames = new Map(dirtyUsStocks.stocks.map(s => [s.code.toUpperCase(), s.name] as const));
+  for (const existing of ['QQQ', 'qqqi', 'GLD', 'TSM', 'GOOG']) {
+    assert.equal(
+      buildDividendTailOption({
+        searchQuery: existing,
+        usNames,
+        usStockNames,
+        usHoldings,
+        entries: [],
+        acct: '帳戶A',
+      }),
+      null,
+      `${existing} 已存在於選單，不應出現直接查詢`,
+    );
+  }
+  assert.equal(
+    buildDividendTailOption({
+      searchQuery: 'ANT',
+      usNames,
+      usStockNames,
+      usHoldings,
+      entries: [],
+      acct: '帳戶A',
+    })?.value,
+    'ussc:ANT',
+  );
+});
+
+test('us_etfs.json 載入中（usEtfsLoading: true）暫不列出美股個股與直接查詢，避免把 QQQ 誤加為個股', () => {
+  const usHoldings: UsEtfHoldingsData = {
+    meta: { updated: '2026-11-28' },
+    etfs: {
+      QQQ: { asof: '2026-11-25', src: 'Invesco 官網', basis: 'full', rows: [['NVDA', 'NVIDIA', 8]] },
+    },
+  };
+  const opts = buildDividendOptions({
+    indexCodes: INDEX_CODES,
+    entries: [],
+    acct: '帳戶A',
+    stockDivs: STOCK_DIVS,
+    newEtfs: NEW_ETFS,
+    etfDivs: ETF_DIVS,
+    usNames: new Map(),
+    usStocks: {
+      meta: { updated: '2026-11-28', source: 'test' },
+      stocks: [
+        { code: 'QQQ', name: 'Invesco QQQ Trust', mcap: 3e11 },
+        { code: 'TSM', name: 'TSMC ADR', mcap: 9e11 },
+      ],
+    },
+    usHoldings,
+    usEtfsLoading: true,
+    cutoff: '2025-08-01',
+  });
+
+  // 載入中完全不出美股個股，但 usHoldings 已知的 QQQ 仍以美股 ETF 出現
+  assert.equal(opts.some(o => o.group === '美股個股'), false);
+  assert.equal(opts.find(o => o.label === 'QQQ')?.value, 'us:QQQ');
+
+  // 載入中不提供自由輸入（ussc:）
+  assert.equal(
+    buildDividendTailOption({
+      searchQuery: 'QQQ',
+      usNames: new Map(),
+      usStockNames: new Map(),
+      usHoldings,
+      usEtfsLoading: true,
+      entries: [],
+      acct: '帳戶A',
+    }),
+    null,
+  );
+  assert.equal(
+    buildDividendTailOption({
+      searchQuery: 'ANT',
+      usNames: new Map(),
+      usStockNames: new Map(),
+      usHoldings,
+      usEtfsLoading: true,
+      entries: [],
+      acct: '帳戶A',
+    }),
+    null,
   );
 });

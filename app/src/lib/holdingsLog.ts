@@ -224,7 +224,8 @@ export function resolveHoldingsLog(
   return recordHoldingsLog(base, currentHoldings, today);
 }
 
-/** 收集整份變動紀錄裡所有曾經出現過的標的（含後來已清倉者，供抓取完整歷史價格）。 */
+/** 收集整份變動紀錄裡所有曾經出現過的標的（含後來已清倉者，供抓取完整歷史價格）。
+ *  同一檔美股若舊快照誤標 k:'stock'、其他快照為 ETF（無 k），以 ETF 為主避免被舊快照污染。 */
 export function collectLogAssets(log: readonly HoldingsSnapshot[]): AssetRef[] {
   const map = new Map<string, AssetRef>();
   for (const snap of log) {
@@ -238,8 +239,8 @@ export function collectLogAssets(log: readonly HoldingsSnapshot[]): AssetRef[] {
           if (e.k === 'stock') ref.k = 'stock';
         }
         map.set(key, ref);
-      } else if (e.m === 'us' && e.k === 'stock') {
-        prev.k = 'stock';
+      } else if (e.m === 'us' && e.k !== 'stock') {
+        delete prev.k;
       }
     }
   }

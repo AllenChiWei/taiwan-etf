@@ -10,6 +10,8 @@
 import type { AcctEntry } from './accounts.ts';
 import type { CalcIndex } from './backtest.ts';
 import { activePayer, type EtfDividendData, type StockDividendData } from './dividend.ts';
+import { collectUsEtfCodes, isTwEtfCode, normalizeHoldingCode } from './holdingIdentity.ts';
+import type { UsEtfHoldingsData } from './usEtfHoldings.ts';
 import { parseCustomUsTicker, type UsStocksDataset } from './usStocks.ts';
 
 /** 與 SearchableSelect 的 SelectOption 相容（lib/ 不 import 元件） */
@@ -30,6 +32,10 @@ export interface BuildDividendOptionsInput {
   etfDivs: EtfDividendData | null;
   usNames: ReadonlyMap<string, string>;
   usStocks: UsStocksDataset | null;
+  /** 美股 ETF 成分股清單（us_etf_holdings.json）；與 usNames 聯集視為美股 ETF */
+  usHoldings?: UsEtfHoldingsData | null;
+  /** us_etfs.json 載入中為 true；完成前暫不列出美股個股，避免 ETF 誤歸入美股個股 */
+  usEtfsLoading?: boolean;
   /** 最近 15 個月判斷近期未配息的截止日（YYYY-MM-DD）；未傳則依目前時間往前推 456 天 */
   cutoff?: string;
 }
@@ -38,6 +44,10 @@ export interface BuildTailOptionInput {
   searchQuery: string;
   usNames: ReadonlyMap<string, string>;
   usStockNames: ReadonlyMap<string, string>;
+  /** 美股 ETF 成分股清單（us_etf_holdings.json）；已有成分股的美股 ETF 不提供自由輸入 */
+  usHoldings?: UsEtfHoldingsData | null;
+  /** us_etfs.json 載入中為 true；完成前不提供自由輸入，避免把 QQQ 等 ETF 誤當個股加入 */
+  usEtfsLoading?: boolean;
   entries: readonly AcctEntry[];
   /** 目前「配息進」選中的帳戶名稱 */
   acct: string;
@@ -48,7 +58,7 @@ const shareFmt = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 4 });
 function indexEntries(entries: readonly AcctEntry[]): Map<string, AcctEntry[]> {
   const map = new Map<string, AcctEntry[]>();
   for (const e of entries) {
-    const key = `${e.m === 'us' ? 'us' : 'tw'}:${e.code}`;
+    const key = `${e.m === 'us' ? 'us' : 'tw'}:${normalizeHoldingCode(e.code)}`;
     const list = map.get(key);
     if (list) list.push(e);
     else map.set(key, [e]);
@@ -92,77 +102,131 @@ export function heldNote(
   code: string,
   isUs: boolean,
 ): string {
-  const matched = entries.filter(e => e.code === code && (e.m === 'us') === isUs);
+  const norm = normalizeHoldingCode(code);
+  const matched = entries.filter(e => normalizeHoldingCode(e.code) === norm && (e.m === 'us') === isUs);
   return formatHeldNote(matched, acct);
 }
 
 /**
  * 建立「加入持股」下拉選單選項（台股個股、台股 ETF、新上市 ETF、美股 ETF、美股個股）。
- * 不排除已持有的代號，改於 hint 尾端加註目前持有狀態。
+ * 不排除已持有的代號，改於 hint 尾端加註目前持有狀態；同市場同代號只出現一次，ETF 優先於個股。
  */
 export function buildDividendOptions(input: BuildDividendOptionsInput): DividendOption[] {
-  const { indexCodes, entries, acct, stockDivs, newEtfs, etfDivs, usNames, usStocks } = input;
+  const {
+    indexCodes,
+    entries,
+    acct,
+    stockDivs,
+    newEtfs,
+    etfDivs,
+    usNames,
+    usStocks,
+    usHoldings,
+    usEtfsLoading,
+  } = input;
   const byKey = indexEntries(entries);
   const noteOf = (code: string, isUs: boolean) =>
-    formatHeldNote(byKey.get(`${isUs ? 'us' : 'tw'}:${code}`), acct);
+    formatHeldNote(byKey.get(`${isUs ? 'us' : 'tw'}:${normalizeHoldingCode(code)}`), acct);
 
-  const pick = (kind: 'etf' | 'stock', group: string): DividendOption[] => Object.keys(indexCodes)
-    .filter(c => indexCodes[c].kind === kind)
-    .sort()
-    .map(c => {
-      const base = indexCodes[c].name + ((indexCodes[c].payouts ?? 0) > 0 ? '' : '・尚未配息');
-      return { value: c, label: c, group, hint: appendHeldNote(base, noteOf(c, false)) };
-    });
+  const indexEtfCodes = Object.keys(indexCodes)
+    .filter(c => indexCodes[c].kind === 'etf' || isTwEtfCode(c))
+    .sort();
+  const indexStockCodes = Object.keys(indexCodes)
+    .filter(c => indexCodes[c].kind === 'stock' && !isTwEtfCode(c))
+    .sort();
+  const toIndexOpt = (c: string, group: string): DividendOption => {
+    const base = indexCodes[c].name + ((indexCodes[c].payouts ?? 0) > 0 ? '' : '・尚未配息');
+    return { value: c, label: c, group, hint: appendHeldNote(base, noteOf(c, false)) };
+  };
+
+  const twEtfSeen = new Set(indexEtfCodes.map(normalizeHoldingCode));
+  const fresh: DividendOption[] = [];
+  for (const [c, v] of newEtfs) {
+    const norm = normalizeHoldingCode(c);
+    if (!norm || twEtfSeen.has(norm)) continue;
+    twEtfSeen.add(norm);
+    const base = v.name + ((etfDivs?.dividends[c]?.length ?? 0) > 0 ? '・新上市' : '・尚未配息');
+    fresh.push({ value: c, label: c, group: 'ETF', hint: appendHeldNote(base, noteOf(c, false)) });
+  }
+
+  const etfs = [...indexEtfCodes.map(c => toIndexOpt(c, 'ETF')), ...fresh]
+    .sort((a, b) => a.value.localeCompare(b.value));
 
   // 全部上市櫃個股；最近 15 個月內沒除過息的標「近期未配息」
+  // 排除所有台股 ETF（含 00 開頭代號與新上市 ETF），避免同代號同時出現在 ETF 與個股兩群
   const cutoff = input.cutoff ?? new Date(Date.now() - 456 * 86_400_000).toISOString().slice(0, 10);
   const all: DividendOption[] = stockDivs
     ? Object.entries(stockDivs.stocks)
-      .filter(([c]) => !(c in indexCodes))
+      .filter(([c]) => {
+        const norm = normalizeHoldingCode(c);
+        return !(c in indexCodes) && !twEtfSeen.has(norm) && !isTwEtfCode(norm);
+      })
       .map(([c, s]) => {
         const base = s.n + (activePayer(s, cutoff) ? '' : '・近期未配息');
         return { value: c, label: c, group: '個股', hint: appendHeldNote(base, noteOf(c, false)) };
       })
     : [];
 
-  const fresh: DividendOption[] = [...newEtfs].map(([c, v]) => {
-    const base = v.name + ((etfDivs?.dividends[c]?.length ?? 0) > 0 ? '・新上市' : '・尚未配息');
-    return { value: c, label: c, group: 'ETF', hint: appendHeldNote(base, noteOf(c, false)) };
-  });
-
-  const etfs = [...pick('etf', 'ETF'), ...fresh].sort((a, b) => a.value.localeCompare(b.value));
-
-  // 美股 ETF（us:）與美股個股（uss:）各自加前綴，跟台股代號與彼此分開（加入時再拿掉）
-  const us: DividendOption[] = [...usNames].map(([c, n]) => ({
+  // 美股 ETF（us:）與美股個股（uss:）各自加前綴，跟台股代號與彼此分開（加入時再拿掉）。
+  // 只要出現在 us_etfs.json 或 us_etf_holdings.json，一律走「美股 ETF」，不重複列於「美股個股」。
+  const usEtfCodes = collectUsEtfCodes(usNames, usHoldings);
+  const usEtfMap = new Map<string, string>();
+  for (const [c, n] of usNames) {
+    const norm = normalizeHoldingCode(c);
+    if (norm && !usEtfMap.has(norm)) usEtfMap.set(norm, n);
+  }
+  if (usHoldings) {
+    for (const c of Object.keys(usHoldings.etfs)) {
+      const norm = normalizeHoldingCode(c);
+      if (norm && !usEtfMap.has(norm)) usEtfMap.set(norm, norm);
+    }
+  }
+  const us: DividendOption[] = [...usEtfMap].map(([c, n]) => ({
     value: `us:${c}`,
     label: c,
     hint: appendHeldNote(n, noteOf(c, true)),
     group: '美股 ETF',
   }));
 
-  const usStockOpts: DividendOption[] = usStocks
+  // us_etfs.json 還在載入時暫不列出美股個股，避免拿到完整 ETF 名單前就把 ETF 誤歸到個股
+  const seenUsStocks = new Set<string>();
+  const usStockOpts: DividendOption[] = !usEtfsLoading && usStocks
     ? usStocks.stocks
-      .filter(s => !usNames.has(s.code))
-      .map(s => ({
-        value: `uss:${s.code}`,
-        label: s.code,
-        hint: appendHeldNote(s.name, noteOf(s.code, true)),
-        group: '美股個股',
-      }))
+      .filter(s => {
+        const norm = normalizeHoldingCode(s.code);
+        if (!norm || usEtfCodes.has(norm) || seenUsStocks.has(norm)) return false;
+        seenUsStocks.add(norm);
+        return true;
+      })
+      .map(s => {
+        const norm = normalizeHoldingCode(s.code);
+        return {
+          value: `uss:${norm}`,
+          label: norm,
+          hint: appendHeldNote(s.name, noteOf(norm, true)),
+          group: '美股個股',
+        };
+      })
     : [];
 
-  return [...pick('stock', '個股'), ...all, ...etfs, ...us, ...usStockOpts];
+  return [...indexStockCodes.map(c => toIndexOpt(c, '個股')), ...all, ...etfs, ...us, ...usStockOpts];
 }
 
 /**
  * 清單裡沒有、但長得像美股代號（英數、可含 .／-，1～6 碼）時，於選單最末端提供直接向 FinMind 查詢。
- * 清單已有該代號時照舊不重複出現；已持有時仍保留並於提示文字加註持有狀態。
+ * 清單（含 us_etfs.json、us_etf_holdings.json、us_stocks.json）已有或 ETF 清單尚在載入時不出現。
  */
 export function buildDividendTailOption(input: BuildTailOptionInput): DividendOption | null {
-  const { searchQuery, usNames, usStockNames, entries, acct } = input;
+  const { searchQuery, usNames, usStockNames, usHoldings, usEtfsLoading, entries, acct } = input;
+  if (usEtfsLoading) return null;
   const code = parseCustomUsTicker(searchQuery);
   if (!code) return null;
-  if (usNames.has(code) || usStockNames.has(code)) return null;
+  const usEtfCodes = collectUsEtfCodes(usNames, usHoldings);
+  if (usEtfCodes.has(code)) return null;
+  if (usStockNames.has(code)) return null;
+  for (const k of usStockNames.keys()) {
+    if (normalizeHoldingCode(k) === code) return null;
+  }
   const base = `美股代號 ${code}（直接查詢 FinMind）`;
   return {
     value: `ussc:${code}`,

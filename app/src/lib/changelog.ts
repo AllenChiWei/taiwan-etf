@@ -37,6 +37,8 @@ export const CHANGELOG: ChangeDay[] = [
     date: '2026-11-28',
     items: [
       { kind: 'fix', to: '/dividend',
+        text: '修正美股 ETF 身分判斷與搜尋選單：不論從哪裡加入（包含先前已存的舊紀錄），QQQ 等美股 ETF 都會自動拆出成分股，搜尋選單也不再對同一個代號重複顯示多個身分。' },
+      { kind: 'fix', to: '/dividend',
         text: '配息試算可以把已持有的代號加到其他帳戶，或在同一個帳戶再加碼；搜尋選單不再隱藏已持有的標的，改在提示文字標示已持有帳戶與股數（以前搜尋會顯示找不到）。' },
       { kind: 'new', to: '/dividend',
         text: '持股健檢會拆開 QQQ、QQQM、QQQI、SPYI 等美股 ETF，和台股 ETF 的同一家公司合併計算；配息試算的各檔明細也能點開美股 ETF 查看成分股與約略曝險。' },

@@ -48,19 +48,21 @@ export function nextAccountName(existing: readonly string[]): string {
   return `帳戶${n}`;
 }
 
-/** 同一檔（同代號、同市場）在各帳戶的股數合併，順序照第一次出現。 */
+/** 同一檔（同代號、同市場）在各帳戶的股數合併，順序照第一次出現。
+ *  同一檔美股在不同帳戶若同時存在 ETF（無 k）與誤標 k:'stock'，以 ETF 為主（清除 k）。 */
 export function mergeByCode<T extends AcctEntry>(
   entries: readonly T[],
 ): Array<{ code: string; m?: 'us'; k?: 'stock'; shares: number }> {
   const out: Array<{ code: string; m?: 'us'; k?: 'stock'; shares: number }> = [];
   const idx = new Map<string, number>();
   for (const e of entries) {
-    const key = `${e.m ?? ''}:${e.code}`;
+    const code = e.code.trim().toUpperCase();
+    const key = `${e.m ?? ''}:${code}`;
     const i = idx.get(key);
     if (i === undefined) {
       idx.set(key, out.length);
       const row: { code: string; m?: 'us'; k?: 'stock'; shares: number } = {
-        code: e.code,
+        code,
         shares: e.shares,
       };
       if (e.m) row.m = e.m;
@@ -68,14 +70,14 @@ export function mergeByCode<T extends AcctEntry>(
       out.push(row);
     } else {
       out[i].shares += e.shares;
-      if (e.m === 'us' && e.k === 'stock') out[i].k = 'stock';
+      if (e.m === 'us' && e.k !== 'stock') delete out[i].k;
     }
   }
   return out;
 }
 
 /** 同一個帳戶裡的同一檔視為同一筆；給畫面當 key 用。 */
-export const entryKey = (e: AcctEntry) => `${e.acct ?? ''}|${e.m ?? ''}|${e.code}`;
+export const entryKey = (e: AcctEntry) => `${e.acct ?? ''}|${e.m ?? ''}|${e.code.trim().toUpperCase()}`;
 
 /** 改帳戶名稱。新名字空白或跟別的帳戶重複時不改（回傳 null）。 */
 export function renameAccount<T extends AcctEntry>(
@@ -102,14 +104,24 @@ export function removeAccount<T extends AcctEntry>(
 
 /**
  * 加入持股：同一個帳戶已經有這一檔就把股數加上去（使用者多買了一次），
- * 不在同一個帳戶裡出現兩列。
+ * 不在同一個帳戶裡出現兩列。同檔美股合併時 ETF 身分優先（清除誤標的 k:'stock'）。
  */
 export function addHolding<T extends AcctEntry>(entries: readonly T[], item: T): T[] {
-  const k = entryKey(item);
+  const normCode = item.code.trim().toUpperCase();
+  const normalizedItem = normCode === item.code ? item : { ...item, code: normCode };
+  const k = entryKey(normalizedItem);
   if (entries.some(e => entryKey(e) === k)) {
-    return entries.map(e => (entryKey(e) === k
-      ? { ...e, shares: e.shares + item.shares, ...(item.k ? { k: item.k } : {}) }
-      : e));
+    return entries.map(e => {
+      if (entryKey(e) !== k) return e;
+      const next = { ...e, code: normCode, shares: e.shares + normalizedItem.shares };
+      const mutable: AcctEntry = next;
+      if (e.m === 'us' && e.k === 'stock' && normalizedItem.m === 'us' && normalizedItem.k === 'stock') {
+        mutable.k = 'stock';
+      } else {
+        delete mutable.k;
+      }
+      return next;
+    });
   }
-  return [...entries, item];
+  return [...entries, normalizedItem];
 }

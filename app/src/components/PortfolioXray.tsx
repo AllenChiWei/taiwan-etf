@@ -20,6 +20,11 @@ import { holdingLinkKind } from '../lib/active';
 import { dayLabel, KIND_LABEL, type CalendarData, type EventKind } from '../lib/calendar';
 import { yi, type CbData } from '../lib/cb';
 import type { StockDividendData, YieldData } from '../lib/dividend';
+import {
+  collectUsEtfCodes,
+  normalizeHoldings,
+  resolveUsHoldingIsStock,
+} from '../lib/holdingIdentity';
 import { dayLabel as newsDayLabel, timeOfDay, type NewsData } from '../lib/news';
 import type { UsPriceRow } from '../lib/usDividend';
 import { usStockNameMap, type UsStocksDataset } from '../lib/usStocks';
@@ -160,12 +165,11 @@ export function PortfolioXray({ onGoPlan }: { onGoPlan: () => void }) {
   const [news, setNews] = useState<NewsData | null | undefined>(undefined);
   const [isinMap, setIsinMap] = useState<IsinTickerData | null>(() => cachedIsinTicker() ?? null);
 
-  // 美股（只有持股含 m === 'us' 才去載入對應清單與 FinMind 報價）
+  // 美股（只要持股含任何 m === 'us' 一律載入美股 ETF 名單與成分股，才能自動修正被誤存成 k:'stock' 的舊資料）
   const usCodes = useMemo(
     () => [...new Set(holdings.filter(h => h.m === 'us').map(h => h.code))],
     [holdings],
   );
-  const hasUsEtfs = useMemo(() => holdings.some(h => h.m === 'us' && h.k !== 'stock'), [holdings]);
   const hasUsStocks = useMemo(() => holdings.some(h => h.m === 'us' && h.k === 'stock'), [holdings]);
   const usKey = usCodes.join(',');
   const [usDataset, setUsDataset] = useState<UsEtfDataset | null>(null);
@@ -232,14 +236,12 @@ export function PortfolioXray({ onGoPlan }: { onGoPlan: () => void }) {
   useEffect(() => {
     if (!usKey) return;
     const ac = new AbortController();
-    if (hasUsEtfs) {
-      fetchUsDataset(ac.signal)
-        .then(d => { if (!ac.signal.aborted) setUsDataset(d); })
-        .catch(() => {});
-      fetchUsEtfHoldings()
-        .then(d => { if (!ac.signal.aborted) setUsHoldings(prev => (prev === d ? prev : d)); })
-        .catch(() => {});
-    }
+    fetchUsDataset(ac.signal)
+      .then(d => { if (!ac.signal.aborted) setUsDataset(d); })
+      .catch(() => {});
+    fetchUsEtfHoldings()
+      .then(d => { if (!ac.signal.aborted) setUsHoldings(prev => (prev === d ? prev : d)); })
+      .catch(() => {});
     if (hasUsStocks) {
       fetchUsStocks()
         .then(d => { if (!ac.signal.aborted && d) setUsStocks(d); })
@@ -258,12 +260,28 @@ export function PortfolioXray({ onGoPlan }: { onGoPlan: () => void }) {
         .catch(() => {});
     }
     return () => ac.abort();
-  }, [usKey, hasUsEtfs, hasUsStocks]);
+  }, [usKey, hasUsStocks]);
 
   const usNames = useMemo(
     () => new Map(usDataset ? usDataset.etfs.map(e => [e.code, e.name] as const) : []),
     [usDataset],
   );
+  const usEtfCodes = useMemo(
+    () => collectUsEtfCodes(usNames, usHoldings),
+    [usNames, usHoldings],
+  );
+  const hasUsEtfs = useMemo(
+    () => holdings.some(h => h.m === 'us' && !resolveUsHoldingIsStock(h, usEtfCodes)),
+    [holdings, usEtfCodes],
+  );
+  // 直接進入持股健檢時，若舊資料把 QQQ／QQQI／GLD 等已知美股 ETF 誤存成 k:'stock'，自動修正並寫回 localStorage
+  useEffect(() => {
+    if (usEtfCodes.size === 0) return;
+    const res = normalizeHoldings(holdings, usEtfCodes);
+    if (!res.changed) return;
+    setHoldings(res.entries);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(res.entries)); } catch { /* 忽略 */ }
+  }, [holdings, usEtfCodes]);
   const usStockNames = useMemo(() => usStockNameMap(usStocks), [usStocks]);
   const usPricesTwd = useMemo(() => {
     const m = new Map<string, number>();

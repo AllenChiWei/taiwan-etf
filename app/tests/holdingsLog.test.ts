@@ -130,3 +130,25 @@ test('加密同步格式清理：相容舊版 v1（無 log）與新版 v2（含 
   assert.equal(v2.log.length, 2);
   assert.deepEqual(collectLogAssets(v2.log).map(a => a.key), ['tw:0050']);
 });
+
+test('collectLogAssets：舊快照誤標 k:"stock" 後若已修正為 ETF，以 ETF 為主；真實美股個股保留 k', () => {
+  const log: HoldingsSnapshot[] = [
+    {
+      date: '2026-11-27',
+      holdings: [
+        { code: 'QQQ', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+        { code: 'ANT', shares: 5, m: 'us', k: 'stock', acct: '帳戶A' },
+      ],
+    },
+    {
+      date: '2026-11-28',
+      holdings: [
+        { code: 'QQQ', shares: 10, m: 'us', acct: '帳戶A' },
+        { code: 'ANT', shares: 5, m: 'us', k: 'stock', acct: '帳戶A' },
+      ],
+    },
+  ];
+  const assets = collectLogAssets(log);
+  assert.deepEqual(assets.find(a => a.code === 'QQQ'), { key: 'us:QQQ', code: 'QQQ', m: 'us' });
+  assert.deepEqual(assets.find(a => a.code === 'ANT'), { key: 'us:ANT', code: 'ANT', m: 'us', k: 'stock' });
+});

@@ -2306,3 +2306,276 @@ test('us_etf_holdings.json 真實資料整合：QQQ 全部持股與 QQQI 前 25 
   assert.equal(view.status, 'ready');
   assert.equal(view.view.rows.some(r => r.code === 'GOOG US'), false, 'QQQ 的 Alphabet C 股應併入 GOOGL');
 });
+
+test('QQQ／QQQI／GLD 被誤存成 k:"stock" 時仍自動辨識為美股 ETF（穿透或商品），真實個股 GOLD 維持美股個股', () => {
+  const usHoldings: UsEtfHoldingsData = {
+    meta: { updated: '2026-11-28' },
+    etfs: {
+      QQQ: {
+        asof: '2026-11-25',
+        src: 'Invesco 官網',
+        basis: 'full',
+        rows: [
+          ['NVDA', 'NVIDIA Corp', 10],
+          ['GOOGL', 'Alphabet Inc Class A', 3],
+          ['GOOG', 'Alphabet Inc Class C', 2],
+        ],
+      },
+      QQQI: {
+        asof: '2026-11-30',
+        src: 'NEOS 官網',
+        basis: 'top25',
+        rows: [['NVDA', 'NVIDIA Corp', 20]],
+      },
+    },
+  };
+
+  // 情境 A：usNames 與 usHoldings 皆存在，但 QQQ／QQQI／GLD 在舊資料都被誤存成 k:'stock'
+  const xray = buildPortfolioXray({
+    holdings: [
+      { code: 'QQQ', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'QQQI', shares: 50, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'GLD', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'GOLD', shares: 100, m: 'us', k: 'stock', acct: '帳戶A' },
+    ],
+    etfs: [],
+    top10: null,
+    active: null,
+    usHoldings,
+    yields: null,
+    stockDivs: null,
+    usPricesTwd: new Map([['QQQ', 10_000], ['QQQI', 2_000], ['GLD', 10_000], ['GOLD', 1_000]]),
+    usNames: new Map([
+      ['QQQ', 'Invesco QQQ Trust'],
+      ['QQQI', 'NEOS Nasdaq-100 High Income ETF'],
+      ['GLD', 'SPDR Gold Shares'],
+    ]),
+    usStockNames: new Map([['GOLD', 'Barrick Gold Corp']]),
+  });
+
+  assert.equal(xray.totalValue, 400_000);
+  const bQqq = xray.breakdown.find(b => b.code === 'QQQ')!;
+  assert.equal(bQqq.kind, 'us');
+  assert.equal(bQqq.status, 'us');
+  const bQqqi = xray.breakdown.find(b => b.code === 'QQQI')!;
+  assert.equal(bQqqi.kind, 'us');
+  assert.equal(bQqqi.status, 'us');
+  assert.equal(bQqqi.usBasis, 'top25');
+  const bGld = xray.breakdown.find(b => b.code === 'GLD')!;
+  assert.equal(bGld.kind, 'us');
+  assert.equal(bGld.status, 'unpenetrable');
+  assert.equal(bGld.unpenetrableKind, 'commodity');
+  const bGold = xray.breakdown.find(b => b.code === 'GOLD')!;
+  assert.equal(bGold.kind, 'us-stock');
+  assert.equal(bGold.status, 'direct');
+
+  // NVDA 合併 QQQ (10,000) + QQQI (20,000) = 30,000；GOOGL 合併 QQQ 內 A+C 股 = 5,000；GOLD 直接持有 100,000
+  assert.ok(Math.abs((xray.exposures.find(e => e.code === 'NVDA US')?.amount ?? 0) - 30_000) < 1e-6);
+  assert.ok(Math.abs((xray.exposures.find(e => e.code === 'GOOGL US')?.amount ?? 0) - 5_000) < 1e-6);
+  assert.equal(xray.exposures.some(e => e.code === 'QQQ US' || e.code === 'GLD US'), false);
+  assert.ok(Math.abs((xray.exposures.find(e => e.code === 'GOLD US')?.amount ?? 0) - 100_000) < 1e-6);
+  assert.equal(xray.commodityValue, 100_000);
+  assert.ok(Math.abs(
+    xray.directStockPct + xray.penetratedEtfPct + xray.foreignStockPct
+    + xray.commodityPct + xray.unrevealedEtfPct + xray.unpenetrablePct - 100,
+  ) < 1e-9);
+
+  // 情境 B：即使 usNames 尚未載入，只要 us_etf_holdings.json 有 QQQ，存成 k:'stock' 仍必須穿透
+  const xrayHoldingsOnly = buildPortfolioXray({
+    holdings: [{ code: 'QQQ', shares: 10, m: 'us', k: 'stock' }],
+    etfs: [],
+    top10: null,
+    active: null,
+    usHoldings,
+    yields: null,
+    stockDivs: null,
+    usPricesTwd: new Map([['QQQ', 10_000]]),
+    usNames: new Map(),
+  });
+  assert.equal(xrayHoldingsOnly.breakdown[0].kind, 'us');
+  assert.equal(xrayHoldingsOnly.breakdown[0].status, 'us');
+  assert.ok(Math.abs((xrayHoldingsOnly.exposures.find(e => e.code === 'NVDA US')?.amount ?? 0) - 10_000) < 1e-6);
+});
+
+test('十檔基準代號整合（QQQ/QQQI/0050/00830/009818/00988A/GLD/ANT/TSM/GOOG）：來源優先序、合併與覆蓋度 100%', () => {
+  const etfs: Etf[] = [
+    mkEtf('0050', '元大台灣50', 'cat-domestic'),
+    mkEtf('00830', '國泰費城半導體', 'cat-foreign'),
+    mkEtf('009818', '兆豐全球AI科技', 'cat-foreign'),
+    mkEtf('00988A', '主動統一全球創新', 'cat-foreign', true),
+  ];
+  const active = {
+    meta: { updated: '2026-11-26', minChange: 0.005, blocked: [], source: 'test', errors: [] },
+    etfs: {
+      '00988A': {
+        name: '主動統一全球創新', issuer: '統一投信', asof: '2026-11-25', changes: [],
+        holdings: [
+          ['2330', '台積電', 1000, 4],
+          ['MSFT US', 'Microsoft Corp', 1000, 8],
+        ],
+      },
+    },
+  } as unknown as ActiveData;
+  const full: FullHoldingsData = {
+    meta: { updated: '2026-11-27', quarterlyAsof: '2026Q3', source: 'test' },
+    etfs: {
+      '0050': {
+        name: '元大台灣50', asof: '2026-11-27', src: '元大投信', basis: 'weight',
+        holdings: [
+          ['2330', '台積電', 1000, 60],
+          ['2454', '聯發科', 1000, 10],
+        ],
+      },
+      '00830': {
+        name: '國泰費城半導體', asof: '2026Q3', src: '投信投顧公會季報', basis: 'quarterly1pct',
+        holdings: [
+          ['US67066G1040', 'NVIDIA CORP', 0, 15, '國外股票(含承銷)'],
+          ['US8740391003', 'TAIWAN SEMICONDUCTOR-SP ADR', 0, 5, '國外股票(含承銷)'],
+        ],
+      },
+      '009818': {
+        name: '兆豐全球AI科技', asof: '2026Q3', src: '投信投顧公會季報', basis: 'quarterly1pct',
+        holdings: [
+          ['US02079K3059', 'ALPHABET INC-CL A', 0, 6, '國外股票(含承銷)'],
+          ['US02079K1079', 'ALPHABET INC-CL C', 0, 4, '國外股票(含承銷)'],
+          ['US67066G1040', 'NVIDIA CORP', 0, 10, '國外股票(含承銷)'],
+        ],
+      },
+      '00988A': {
+        name: '主動統一全球創新', asof: '2026Q3', src: '投信投顧公會季報', basis: 'quarterly1pct',
+        holdings: [['2330', '台積電', 0, 1]],
+      },
+    },
+  };
+  const top10: Top10Data = {
+    meta: { ym: '202610', updated: '2026-11-13', source: 'SITCA' },
+    etfs: {
+      '0050': { name: '元大台灣50', rows: [[1, '國內上市', '2330', '台積電', 50]] },
+      '00830': { name: '國泰費城半導體', rows: [[1, '國外股票(含承銷)', 'US67066G1040', 'NVIDIA', 10]] },
+      '009818': { name: '兆豐全球AI科技', rows: [[1, '國外股票(含承銷)', 'US02079K3059', 'ALPHABET A', 12]] },
+      '00988A': { name: '主動統一全球創新', rows: [[1, '國內上市', '2330', '台積電', 2]] },
+    },
+  };
+  const usHoldings: UsEtfHoldingsData = {
+    meta: { updated: '2026-11-28' },
+    etfs: {
+      QQQ: {
+        asof: '2026-11-25', src: 'Invesco 官網', basis: 'full',
+        rows: [
+          ['NVDA', 'NVIDIA Corp', 10],
+          ['AAPL', 'Apple Inc', 10],
+          ['GOOGL', 'Alphabet Inc Class A', 3],
+          ['GOOG', 'Alphabet Inc Class C', 2],
+        ],
+      },
+      QQQI: {
+        asof: '2026-11-30', src: 'NEOS 官網', basis: 'top25',
+        rows: [
+          ['NVDA', 'NVIDIA Corp', 12],
+          ['GOOGL', 'Alphabet Inc Class A', 8],
+        ],
+      },
+    },
+  };
+  const isinMap: IsinTickerData = {
+    meta: { updated: '2026-11-28', count: 4 },
+    map: {
+      US67066G1040: 'NVDA US',
+      US8740391003: 'TSM US',
+      US02079K3059: 'GOOGL US',
+      US02079K1079: 'GOOG US',
+    },
+  };
+
+  const xray = buildPortfolioXray({
+    // 刻意將 QQQ／QQQI／GLD 以舊誤標 k:'stock' 帶入，驗證相容自動修正
+    holdings: [
+      { code: 'QQQ', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'QQQI', shares: 50, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: '0050', shares: 1000, acct: '帳戶A' },
+      { code: '00830', shares: 2000, acct: '帳戶A' },
+      { code: '009818', shares: 5000, acct: '帳戶A' },
+      { code: '00988A', shares: 5000, acct: '帳戶A' },
+      { code: 'GLD', shares: 10, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'ANT', shares: 100, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'TSM', shares: 20, m: 'us', k: 'stock', acct: '帳戶A' },
+      { code: 'GOOG', shares: 20, m: 'us', k: 'stock', acct: '帳戶A' },
+    ],
+    etfs,
+    top10,
+    active,
+    full,
+    usHoldings,
+    isinMap,
+    yields: {
+      meta: { asof: '2026-11-27' },
+      yields: { '0050': { price: 100 }, '00830': { price: 50 }, '009818': { price: 20 }, '00988A': { price: 20 } },
+    },
+    stockDivs: STOCK_DIVS,
+    usPricesTwd: new Map([
+      ['QQQ', 10_000], ['QQQI', 2_000], ['GLD', 10_000],
+      ['ANT', 1_000], ['TSM', 5_000], ['GOOG', 5_000],
+    ]),
+    usNames: new Map([
+      ['QQQ', 'Invesco QQQ Trust'],
+      ['QQQI', 'NEOS Nasdaq-100 High Income ETF'],
+      ['GLD', 'SPDR Gold Shares'],
+    ]),
+    usStockNames: new Map([
+      ['ANT', 'ANT Corp'],
+      ['TSM', 'Taiwan Semiconductor Manufacturing ADR'],
+      ['GOOG', 'Alphabet Inc Class C'],
+    ]),
+  });
+
+  // 1. 穿透來源優先序：00988A daily → 0050 pcf → 00830/009818 quarterly；QQQ/QQQI us；GLD commodity；ANT/TSM/GOOG direct
+  const statusOf = (code: string) => xray.breakdown.find(b => b.code === code)?.status;
+  assert.equal(statusOf('00988A'), 'daily');
+  assert.equal(statusOf('0050'), 'pcf');
+  assert.equal(statusOf('00830'), 'quarterly');
+  assert.equal(statusOf('009818'), 'quarterly');
+  assert.equal(statusOf('QQQ'), 'us');
+  assert.equal(statusOf('QQQI'), 'us');
+  assert.equal(xray.breakdown.find(b => b.code === 'GLD')?.unpenetrableKind, 'commodity');
+  assert.equal(statusOf('ANT'), 'direct');
+  assert.equal(statusOf('TSM'), 'direct');
+  assert.equal(statusOf('GOOG'), 'direct');
+
+  // 2. ADR 併回：TSM 直接持有 (100,000) + 0050 (60,000) + 00830 ADR (5,000) + 00988A (4,000) = 169,000 進台股 2330
+  const tsmc = xray.exposures.find(e => e.code === '2330')!;
+  assert.equal(tsmc.market, 'tw');
+  assert.equal(tsmc.isDirect, true);
+  assert.equal(tsmc.hasAdr, true);
+  assert.ok(Math.abs(tsmc.amount - 169_000) < 1e-6);
+  assert.ok(Math.abs(tsmc.directAmount - 100_000) < 1e-6);
+  assert.ok(Math.abs(tsmc.etfAmount - 69_000) < 1e-6);
+
+  // 3. 股別合併：GOOG 直接 (100,000) + QQQ (5,000) + QQQI (8,000) + 009818 (10,000) = 123,000 進 GOOGL US
+  const googl = xray.exposures.find(e => e.code === 'GOOGL US')!;
+  assert.equal(googl.market, 'foreign');
+  assert.equal(googl.isDirect, true);
+  assert.ok(Math.abs(googl.amount - 123_000) < 1e-6);
+  assert.equal(xray.exposures.some(e => e.code === 'GOOG US'), false);
+
+  // 4. 跨台／美 ETF 合併：NVDA = QQQ (10,000) + QQQI (12,000) + 00830 (15,000) + 009818 (10,000) = 47,000
+  const nvda = xray.exposures.find(e => e.code === 'NVDA US')!;
+  assert.ok(Math.abs(nvda.amount - 47_000) < 1e-6);
+  assert.equal(nvda.sources.length, 4);
+
+  // 5. ANT 直接海外個股、GLD 商品不進個股曝險
+  assert.ok(Math.abs((xray.exposures.find(e => e.code === 'ANT US')?.amount ?? 0) - 100_000) < 1e-6);
+  assert.equal(xray.exposures.some(e => e.code === 'GLD US' || e.code === 'GLD'), false);
+
+  // 6. 六類覆蓋度總和嚴格等於 100%
+  assert.equal(xray.totalValue, 1_000_000);
+  assert.ok(Math.abs(xray.directStockValue - 100_000) < 1e-6);
+  assert.ok(Math.abs(xray.penetratedEtfValue - 79_000) < 1e-6);
+  assert.ok(Math.abs(xray.foreignStockValue - 288_000) < 1e-6);
+  assert.ok(Math.abs(xray.commodityValue - 100_000) < 1e-6);
+  assert.ok(Math.abs(xray.unrevealedEtfValue - 433_000) < 1e-6);
+  assert.equal(xray.unpenetrableValue, 0);
+  assert.ok(Math.abs(
+    xray.directStockPct + xray.penetratedEtfPct + xray.foreignStockPct
+    + xray.commodityPct + xray.unrevealedEtfPct + xray.unpenetrablePct - 100,
+  ) < 1e-9);
+});
