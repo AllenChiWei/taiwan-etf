@@ -4,7 +4,7 @@
  * 每次都要重打的話等於沒做。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SearchableSelect, type SelectOption } from './SearchableSelect';
+import { SearchableSelect } from './SearchableSelect';
 import { NumberInput } from './NumberInput';
 import { DividendPie } from './DividendPie';
 import { HoldingsSync } from './HoldingsSync';
@@ -13,7 +13,7 @@ import { StockSheet } from './StockSheet';
 import { rankColorMap, rankColor } from '../lib/palette';
 import {
   projectHolding, buildPortfolio, MONTH_LABELS, SHARES_PER_LOT,
-  seriesFromStock, activePayer, withUpcoming,
+  seriesFromStock, withUpcoming,
   type HoldingProjection, type ProjectionWithUpcoming, type StockDividendData, type EtfDividendData, type YieldData,
 } from '../lib/dividend';
 import { fetchStockDividends, fetchEtfDividends, fetchYields, fetchCalendar, fetchDivMix, fetchUsStocks } from '../api/extras';
@@ -23,12 +23,13 @@ import { useDataset } from '../hooks/useDataset';
 import { useUsDataset } from '../hooks/useUsDataset';
 import { fetchUsPrices, fetchUsdTwd } from '../api/finmind';
 import { seriesFromUs, type UsPriceRow } from '../lib/usDividend';
-import { parseCustomUsTicker, usStockNameMap, type UsStocksDataset } from '../lib/usStocks';
+import { usStockNameMap, type UsStocksDataset } from '../lib/usStocks';
 import type { CalcIndex, CalcSeries } from '../lib/backtest';
 import {
   accountList, withAccounts, nextAccountName, mergeByCode, renameAccount, removeAccount,
   addHolding,
 } from '../lib/accounts';
+import { buildDividendOptions, buildDividendTailOption } from '../lib/dividendOptions';
 import {
   HOLDINGS_LOG_KEY,
   ensureHoldingsLog,
@@ -220,7 +221,7 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
   }, [ensureUsStocks]);
   const [usRows, setUsRows] = useState<Map<string, UsPriceRow[] | Error>>(new Map());
   const [fx, setFx] = useState<{ date: string; rate: number; stale: boolean } | Error | null>(null);
-  const usCodes = entries.filter(e => e.m === 'us').map(e => e.code);
+  const usCodes = [...new Set(entries.filter(e => e.m === 'us').map(e => e.code))];
   const usKey = usCodes.join(',');
   useEffect(() => {
     if (!usKey) return;
@@ -248,7 +249,8 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
 
   // 只抓還沒抓過的，換張數不會重抓
   useEffect(() => {
-    const missing = entries.filter(e => e.m !== 'us').map(e => e.code).filter(c => !series.has(c) && c in index.codes);
+    const missing = [...new Set(entries.filter(e => e.m !== 'us').map(e => e.code))]
+      .filter(c => !series.has(c) && c in index.codes);
     if (missing.length === 0) return;
     let cancelled = false;
     setLoading(true);
@@ -367,51 +369,27 @@ export function DividendPlanner({ index }: { index: CalcIndex }) {
   const colorOf = (code: string) => colors.get(code) ?? rankColor(0);
 
   // 還沒配過息的也列（站主要求）：持股先記著，之後有除息紀錄就自動算進來。
-  // 選單上標出來，免得加進去看到一排 0 以為壞了。
-  // 分成 ETF 與個股兩組：金控股跟三百多檔 ETF 混在同一個清單裡會很難找。
-  const options = useMemo<SelectOption[]>(() => {
-    const pick = (kind: 'etf' | 'stock', group: string) => Object.keys(index.codes)
-      .filter(c => index.codes[c].kind === kind)
-      .filter(c => !entries.some(e => e.code === c))
-      .sort()
-      .map(c => ({ value: c, label: c, group,
-                   hint: index.codes[c].name + ((index.codes[c].payouts ?? 0) > 0 ? '' : '・尚未配息') }));
-    // 全部上市櫃個股；最近 15 個月內沒除過息的標「近期未配息」
-    const cutoff = new Date(Date.now() - 456 * 86_400_000).toISOString().slice(0, 10);
-    const all = stockDivs ? Object.entries(stockDivs.stocks)
-      .filter(([c]) => !(c in index.codes))
-      .filter(([c]) => !entries.some(e => e.code === c))
-      .map(([c, s]) => ({ value: c, label: c, group: '個股',
-                          hint: s.n + (activePayer(s, cutoff) ? '' : '・近期未配息') })) : [];
-    const fresh = [...newEtfs].filter(([c]) => !entries.some(e => e.code === c))
-      .map(([c, v]) => ({ value: c, label: c, group: 'ETF',
-                          hint: v.name + ((etfDivs?.dividends[c]?.length ?? 0) > 0 ? '・新上市' : '・尚未配息') }));
-    const etfs = [...pick('etf', 'ETF'), ...fresh].sort((a, b) => a.value.localeCompare(b.value));
-    // 美股 ETF（us:）與美股個股（uss:）各自加前綴，跟台股代號與彼此分開（加入時再拿掉）
-    const us = [...usNames].filter(([c]) => !entries.some(e => e.m === 'us' && e.code === c))
-      .map(([c, n]) => ({ value: `us:${c}`, label: c, hint: n, group: '美股 ETF' }));
-    const usStockOpts = usStocks
-      ? usStocks.stocks
-        .filter(s => !usNames.has(s.code))
-        .filter(s => !entries.some(e => e.m === 'us' && e.code === s.code))
-        .map(s => ({ value: `uss:${s.code}`, label: s.code, hint: s.name, group: '美股個股' }))
-      : [];
-    return [...pick('stock', '個股'), ...all, ...etfs, ...us, ...usStockOpts];
-  }, [index.codes, entries, stockDivs, newEtfs, etfDivs, usNames, usStocks]);
+  // 已持有的代號也不排除（lib/dividendOptions.ts）：方便加到別的帳戶或在同帳戶加碼，
+  // 改在提示文字標示已持有帳戶與股數。
+  const options = useMemo(
+    () => buildDividendOptions({
+      indexCodes: index.codes,
+      entries,
+      acct,
+      stockDivs,
+      newEtfs,
+      etfDivs,
+      usNames,
+      usStocks,
+    }),
+    [index.codes, entries, acct, stockDivs, newEtfs, etfDivs, usNames, usStocks],
+  );
 
   // 清單裡沒有、但長得像美股代號（英數、可含 .／-，1～6 碼）時，於選單最末端提供直接向 FinMind 查詢
-  const tailOption = useMemo<SelectOption | null>(() => {
-    const code = parseCustomUsTicker(searchQuery);
-    if (!code) return null;
-    if (usNames.has(code) || usStockNames.has(code)) return null;
-    if (entries.some(e => e.m === 'us' && e.code === code)) return null;
-    return {
-      value: `ussc:${code}`,
-      label: code,
-      hint: `美股代號 ${code}（直接查詢 FinMind）`,
-      group: '美股個股',
-    };
-  }, [searchQuery, usNames, usStockNames, entries]);
+  const tailOption = useMemo(
+    () => buildDividendTailOption({ searchQuery, usNames, usStockNames, entries, acct }),
+    [searchQuery, usNames, usStockNames, entries, acct],
+  );
 
   const add = useCallback(async () => {
     if (!pick || !(shares > 0) || adding) return;
