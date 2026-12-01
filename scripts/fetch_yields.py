@@ -264,6 +264,18 @@ def main():
         annualised += 1
         rows[code] = row
 
+    # 2026-12-01：GitHub 那台連證交所被拒（Connection refused），只拿到櫃買收盤價，
+    # 368 檔變 115 檔照樣寫出，網站測試擋下部署、連帶實盤權益也沒上線。
+    # 檔數比上一版少超過一成＝有一邊行情沒抓到，不覆蓋（保留前一版，步驟失敗＝擱置）。
+    try:
+        prev_n = len(json.load(io.open(OUT, encoding='utf-8')).get('yields') or {})
+    except Exception:                                         # noqa: BLE001
+        prev_n = 0
+    if prev_n and len(rows) < prev_n * 0.9:
+        log(u'只有 %d 檔（上一版 %d 檔），行情不完整，這次不寫出、保留前一版：%s'
+            % (len(rows), prev_n, u'；'.join(ERRORS) or u'沒有錯誤訊息'))
+        return 1
+
     with_yield = sum(1 for v in rows.values() if v['y'] is not None)
     payload = {
         'meta': {
