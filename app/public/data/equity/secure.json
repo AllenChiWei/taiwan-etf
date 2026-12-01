@@ -1,1 +1,1 @@
-{"v": 1, "kdf": "PBKDF2-SHA256", "iterations": 600000, "salt": "yXNsBPayYb7TVgEd6YFW0Q==", "check": "lXAqKYvrKhJfYheCtAUYqVdFEffDt5KQNVCp0o2pQBabqQ==", "ttlHours": 6, "compressed": true, "updated": "2026-11-30 18:30"}
+{"v": 1, "kdf": "PBKDF2-SHA256", "iterations": 600000, "salt": "yXNsBPayYb7TVgEd6YFW0Q==", "check": "4ka5BSKSoDCkNYPrxfq6RKWbF9w9yURGJR+BEV+HwmXiJQ==", "ttlHours": 6, "compressed": true, "updated": "2026-12-01 13:50"}
