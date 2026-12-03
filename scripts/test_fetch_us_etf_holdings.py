@@ -221,6 +221,67 @@ class FetchUsEtfHoldingsTests(unittest.TestCase):
             self.assertIn('QQQI', payload['etfs'], '單檔失敗須保留前一版 QQQI')
             self.assertEqual(payload['etfs']['QQQI']['asof'], '2026-11-25')
 
+    # ── 2026-12-03：NEOS 改抓官網 Download Full Holdings 的 CSV ──
+    NEOS_CSV_HEAD = ('Date,Account,StockTicker,Cusip,SecurityName,Shares,Price,MarketValue,Weightings,'
+                     'NetAssets,SharesOutstanding,CreationUnits,MoneyMarketFlag\n')
+
+    def _neos_csv(self, n_stocks):
+        lines = [self.NEOS_CSV_HEAD]
+        for i in range(n_stocks):
+            lines.append('12/03/2026,QQQI,S%03d,000000%03d,"Stock %d Inc","1,000",$10.00,"$10,000.00",0.95%%,'
+                         '"$1.00","1","1",\n' % (i, i, i))
+        return ''.join(lines)
+
+    def test_parse_neos_csv_fixture(self):
+        # 依 2026-12-03 實測 NEOS CSV 結構（QQQI 103 檔股票＋Cash&Other）
+        text = (u'﻿' + self.NEOS_CSV_HEAD
+                + '12/03/2026,QQQI,AAPL,037833100,"Apple Inc","3,646,996",$350.95,"$1,279,913,246.20",8.62%,'
+                  '"$14,845,350,520.00","298,480,000","29,848",\n'
+                + '12/03/2026,QQQI,BRK/B,084670702,"Berkshire Hathaway Inc Cl B","1",$1.00,"$1.00",1.42%,"$1","1","1",\n'
+                + '12/03/2026,QQQI,NDX 261218C21000,X,"NDX US 12/18/26 C21000","-10",$1.00,"$-1.00",-0.50%,"$1","1","1",\n'
+                + '12/03/2026,QQQI,912797XX1,912797XX1,"United States Treasury Bill","1",$1.00,"$1.00",0.30%,"$1","1","1",\n'
+                + '12/03/2026,QQQI,Cash&Other,Cash&Other,"Cash & Other","209,250,634",$1.00,"$209,250,633.81",1.41%,'
+                  '"$14,845,350,520.00","298,480,000","29,848",Y\n')
+        asof, rows = fuh.parse_neos_csv(text)
+        self.assertEqual(asof, '2026-12-03')
+        self.assertEqual([r[0] for r in rows], ['AAPL', 'BRK.B'], '只留股票；選擇權、美債、現金排除')
+        self.assertEqual(rows[0][2], 8.62)
+        self.assertEqual(fuh.parse_neos_csv('<html>not csv</html>'), (None, []))
+
+    def test_neos_fetch_one_csv_then_html_fallback(self):
+        csv_text = self._neos_csv(60)
+
+        class CsvClient(object):
+            def fetch_text(self, provider, url, accept):
+                assert 'download_holdings_csv' in url and 'ticker=QQQI' in url
+                return csv_text
+
+        e = fuh.fetch_one('QQQI', {'provider': 'neos'}, CsvClient())
+        self.assertEqual(e['basis'], 'full')
+        self.assertEqual(len(e['rows']), 60)
+        self.assertEqual(e['asof'], '2026-12-03')
+
+        html = ('<p>Data as of 12/02/2026</p><a onclick="downloadHoldingsCSV(\'QQQI\');">x</a>'
+                '<table><tr><th>Security Name</th><th>Identifier</th><th>Weighting (%)</th></tr>'
+                '<tr><td>Apple Inc</td><td>AAPL</td><td>8.62%</td></tr></table>')
+
+        class FallbackClient(object):
+            def fetch_text(self, provider, url, accept):
+                if 'download_holdings_csv' in url:
+                    raise RuntimeError('HTTP 500')
+                return html
+
+        e2 = fuh.fetch_one('QQQI', {'provider': 'neos'}, FallbackClient())
+        self.assertEqual(e2['basis'], 'top25', 'CSV 失敗要退回官網前 25 大')
+        self.assertEqual(e2['rows'][0][0], 'AAPL')
+
+    def test_merge_same_day_keeps_full_over_top25(self):
+        full = {'asof': '2026-12-03', 'src': u'NEOS 官網', 'basis': 'full', 'rows': [['AAPL', 'Apple', 8.6]]}
+        top = {'asof': '2026-12-03', 'src': u'NEOS 官網', 'basis': 'top25', 'rows': [['AAPL', 'Apple', 8.6]]}
+        top_new = dict(top, asof='2026-12-04')
+        self.assertEqual(fuh.merge_entry(full, top), full, '同一天不可用前 25 大蓋掉全部持股')
+        self.assertEqual(fuh.merge_entry(full, top_new), top_new, '較新的日期仍要更新')
+
     def test_verify_doc_qqq_rules(self):
         # 100 檔 QQQ 合計 99.0% + 20 檔 QQQI 合計 65.0% -> 通過
         qqq_rows = [['S%03d' % i, 'Stock %d' % i, 0.99] for i in range(100)]

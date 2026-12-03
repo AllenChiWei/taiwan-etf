@@ -150,7 +150,11 @@ cd app && node --test tests/portfolioXray.test.ts
 - **Invesco（QQQ、QQQM，`basis='full'`，`src='Invesco 官網'`）**：
   `GET https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/{TICKER}/holdings/fund?idType=ticker&productType=ETF`，
   取 `effectiveBusinessDate` 與 `holdings[]`（`ticker`、`issuerName`、`percentageOfTotalNetAssets`、`securityTypeName`），依 `securityTypeName` 只留股票／ADR／REIT，排除現金、貨幣市場基金、美債與選擇權。
-- **NEOS（QQQI、SPYI，`basis='top25'`，`src='NEOS 官網'`）**：
+- **NEOS（QQQI、SPYI，`basis='full'`，`src='NEOS 官網'`，2026-12-03 起）**：基金頁「Download Full Holdings」按鈕用的公開 CSV
+  `GET https://neosfunds.com/wp-admin/admin-ajax.php?action=download_holdings_csv&ticker={TICKER}`（WordPress AJAX；robots.txt 只擋 `/wp-content/uploads/wpforms/`），
+  欄位 `Date,Account,StockTicker,Cusip,SecurityName,Shares,Price,MarketValue,Weightings,…,MoneyMarketFlag`；`parse_neos_csv()` 排除 `Cash&Other`／`MoneyMarketFlag=Y`、美債 CUSIP 與選擇權列（例 `NDX 270115C27875000`）。
+  12-03 實測：QQQI 101 檔 99.6%、SPYI 499 檔 98.7%。CSV 失敗或少於 30 檔時退回下面的 HTML 前 25 大（`basis='top25'`）；`merge_entry()` 同一天不會用 top25 蓋掉 full。
+- **NEOS 退路（`basis='top25'`）**：
   `GET https://neosfunds.com/{ticker_lower}/`，解析 `downloadHoldingsCSV('<TICKER>')` 之後的第一個 `<table>`（`Security Name | Identifier | Weighting (%)`）與鄰近的 `Data as of MM/DD/YYYY`，僅公開前 25 大；排除名稱／代號含 Call／Put／Option／Cash／Treasury 與選擇權代碼的列。
   `robots.txt` 指定 `Crawl-delay: 10`，連續對 NEOS 請求間隔固定 ≥ 10.5 秒。
 

@@ -7,7 +7,7 @@
 /** [美股代號, 公司名稱, 權重%] */
 export type UsEtfHoldingRow = [string, string, number];
 
-/** full＝官網全部持股（Invesco）；top25＝官網僅公開前 25 大（NEOS） */
+/** full＝官網全部持股（Invesco；NEOS 2026-12-03 起用官網 CSV）；top25＝官網僅公開前 25 大（NEOS CSV 抓不到時的退路） */
 export type UsEtfHoldingBasis = 'full' | 'top25';
 
 export interface UsEtfHoldingEntry {

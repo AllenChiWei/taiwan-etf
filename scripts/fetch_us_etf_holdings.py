@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-u"""美股 ETF 成分股抓取與驗證（Invesco 全部持股＋NEOS 前 25 大）。
+u"""美股 ETF 成分股抓取與驗證（Invesco 全部持股＋NEOS 全部持股，CSV 失敗退回前 25 大）。
 
     python scripts/fetch_us_etf_holdings.py [--only QQQ,QQQI] [--out PATH]
     python scripts/fetch_us_etf_holdings.py --verify [PATH]
@@ -15,11 +15,14 @@ u"""美股 ETF 成分股抓取與驗證（Invesco 全部持股＋NEOS 前 25 大
    basis='full'。
 
 2. NEOS（QQQI、SPYI）：
-   GET https://neosfunds.com/{ticker}/
-   HTML 內嵌於 downloadHoldingsCSV('<TICKER>') 之後的第一個 <table>（Security Name | Identifier |
-   Weighting (%)），僅公開前 25 大（basis='top25'），日期在 Data as of MM/DD/YYYY。
+   先抓官網「Download Full Holdings」按鈕用的公開 CSV（2026-12-03 起，basis='full'）：
+   GET https://neosfunds.com/wp-admin/admin-ajax.php?action=download_holdings_csv&ticker={TICKER}
+   欄位 Date,Account,StockTicker,Cusip,SecurityName,Shares,Price,MarketValue,Weightings,…,MoneyMarketFlag；
+   排除 Cash&Other、MoneyMarketFlag=Y 與選擇權／美債列（2026-12-03 實測 QQQI 103 檔股票、合計 98.63%）。
+   CSV 失敗或空白時退回基金頁 https://neosfunds.com/{ticker}/ 的 HTML 表格（僅前 25 大，basis='top25'，
+   在 downloadHoldingsCSV('<TICKER>') 之後的第一個 <table>，日期在 Data as of MM/DD/YYYY）。
    排除名稱／代號含 Call、Put、Option、Cash、Treasury 等非股票列。
-   robots.txt 指定 Crawl-delay: 10，連續請求間隔 >= 10.5 秒。
+   robots.txt 只擋 /wp-content/uploads/wpforms/，指定 Crawl-delay: 10，連續請求間隔 >= 10.5 秒。
 
 單檔失敗保留前一版該檔；不用較舊日期覆蓋較新日期。
 """
@@ -60,7 +63,7 @@ PROVIDER_META = {
     },
     'neos': {
         'src': u'NEOS 官網',
-        'basis': 'top25',
+        'basis': 'full',          # CSV 全部持股；退回 HTML 時改 top25（fetch_one）
         # neosfunds.com robots.txt 指定 Crawl-delay: 10，保留緩衝避免踩線
         'delay': 10.5,
     },
@@ -71,6 +74,7 @@ INVESCO_URL = (
     '{ticker}/holdings/fund?idType=ticker&productType=ETF'
 )
 NEOS_URL = 'https://neosfunds.com/{ticker_lower}/'
+NEOS_CSV_URL = 'https://neosfunds.com/wp-admin/admin-ajax.php?action=download_holdings_csv&ticker={ticker}'
 
 VALID_BASIS = ('full', 'top25')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -238,6 +242,35 @@ def parse_invesco(data):
     return asof, normalize_rows(rows)
 
 
+# ── NEOS（CSV 全部持股）純解析 ────────────────────────────────────
+
+def parse_neos_csv(text):
+    u"""解析 NEOS download_holdings_csv 回傳的 CSV，回傳 (asof, rows)；不是預期格式回傳 (None, [])。"""
+    import csv
+    if not text or 'StockTicker' not in text[:500]:
+        return None, []
+    reader = csv.DictReader(io.StringIO(text.lstrip(u'﻿')))
+    asof = None
+    rows = []
+    for rec in reader:
+        rec = {str(k or '').strip(): (v or '') for k, v in rec.items()}
+        if asof is None:
+            asof = norm_date(rec.get('Date'))
+        if str(rec.get('MoneyMarketFlag') or '').strip().upper() == 'Y':
+            continue
+        ticker = str(rec.get('StockTicker') or '').strip()
+        name = str(rec.get('SecurityName') or '').strip()
+        cusip = str(rec.get('Cusip') or '').strip().upper()
+        if ticker.upper().startswith('CASH') or _TREASURY_CUSIP_RE.match(cusip):
+            continue
+        if not is_neos_stock_row(name, ticker):
+            continue
+        w = _parse_weight(rec.get('Weightings'))
+        if w > 0:
+            rows.append([ticker, name, w])
+    return asof, normalize_rows(rows)
+
+
 # ── NEOS（HTML）純解析 ────────────────────────────────────────────
 
 def is_neos_stock_row(name, ticker):
@@ -368,6 +401,10 @@ def merge_entry(prev_entry, new_entry):
         return new_entry
     if str(new_entry.get('asof') or '') < str(prev_entry.get('asof') or ''):
         return prev_entry
+    # 同一天：CSV 失敗退回前 25 大時，不蓋掉已有的全部持股
+    if (str(new_entry.get('asof') or '') == str(prev_entry.get('asof') or '')
+            and prev_entry.get('basis') == 'full' and new_entry.get('basis') != 'full'):
+        return prev_entry
     return new_entry
 
 
@@ -492,9 +529,21 @@ def fetch_one(ticker, spec, client):
         data = json.loads(text)
         asof, rows = parse_invesco(data)
     elif provider == 'neos':
-        url = NEOS_URL.format(ticker_lower=ticker.lower())
-        html_text = client.fetch_text(provider, url, 'text/html,application/xhtml+xml,*/*;q=0.8')
-        asof, rows = parse_neos_html(html_text)
+        basis = meta['basis']
+        asof, rows = None, []
+        try:
+            csv_text = client.fetch_text(provider, NEOS_CSV_URL.format(ticker=ticker), 'text/csv,*/*;q=0.8')
+            asof, rows = parse_neos_csv(csv_text)
+        except Exception as e:  # noqa: BLE001
+            log(u'  ⚠ %s NEOS 全部持股 CSV 失敗（%s），退回官網前 25 大' % (ticker, str(e)[:80]))
+        if len(rows) < 30:   # CSV 不是預期格式或明顯不完整 → 退回 HTML 前 25 大
+            url = NEOS_URL.format(ticker_lower=ticker.lower())
+            html_text = client.fetch_text(provider, url, 'text/html,application/xhtml+xml,*/*;q=0.8')
+            asof, rows = parse_neos_html(html_text)
+            basis = 'top25'
+        if not asof or not rows:
+            return None
+        return {'asof': asof, 'src': meta['src'], 'basis': basis, 'rows': rows}
     else:
         raise ValueError(u'不支援的 provider: %s' % provider)
 
@@ -554,7 +603,7 @@ def run_fetch(out_path=OUT, only=None, client=None, today_iso=None):
         'meta': {
             'updated': today_iso or datetime.now(TPE).date().isoformat(),
             'count': len(etfs_out),
-            'source': u'Invesco 官網（QQQ、QQQM 全部持股）與 NEOS 官網（QQQI、SPYI 前 25 大持股）',
+            'source': u'Invesco 官網（QQQ、QQQM 全部持股）與 NEOS 官網（QQQI、SPYI 全部持股，失敗時前 25 大）',
             'errors': errors,
         },
         'etfs': dict(sorted(etfs_out.items())),

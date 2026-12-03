@@ -34,6 +34,13 @@ export interface ChangeDay {
 /** 新到舊。 */
 export const CHANGELOG: ChangeDay[] = [
   {
+    date: '2026-12-03',
+    items: [
+      { kind: 'improve', to: '/dividend',
+        text: 'QQQI、SPYI 的成分股改用發行商官網公布的全部持股（QQQI 約 100 檔、SPYI 約 500 檔），持股健檢與配息試算不再只看到前 25 大。' },
+    ],
+  },
+  {
     date: '2026-11-28',
     items: [
       { kind: 'fix', to: '/dividend',
