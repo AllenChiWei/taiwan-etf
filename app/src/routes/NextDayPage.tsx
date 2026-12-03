@@ -5,6 +5,13 @@ import { useEffect, useState } from 'react';
 import type { NextdayData } from '../lib/nextday';
 import { PremarketCard } from '../components/PremarketCard';
 import { NextDaySection } from '../components/NextDaySection';
+import { AmpDistSection } from '../components/AmpDistSection';
+
+const JUMPS: Array<[string, string]> = [
+  ['sec-premarket', '盤前作戰卡'],
+  ['sec-nextday', '隔日漲跌幅'],
+  ['sec-amp-dist', '振幅與價平和分布'],
+];
 
 export function NextDayPage() {
   const [data, setData] = useState<NextdayData | null | undefined>(undefined);
@@ -22,8 +29,21 @@ export function NextDayPage() {
 
   return (
     <div>
+      <nav aria-label="跳到區塊" className="-mx-1 mt-2.5 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+        {JUMPS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className="h-7 shrink-0 rounded-full bg-sunken px-3 text-[12px] font-semibold text-muted transition-colors hover:text-ink"
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
       <PremarketCard data={data} />
       <NextDaySection data={data} />
+      <AmpDistSection nextday={data} />
     </div>
   );
 }

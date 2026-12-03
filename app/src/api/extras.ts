@@ -14,6 +14,7 @@ import type { MacroData } from '../lib/macro.ts';
 import type { CalendarData } from '../lib/calendar.ts';
 import type { CbData, CbMarket, CbSeriesPoint, CbConv } from '../lib/cb.ts';
 import type { NextdayData } from '../lib/nextday.ts';
+import type { AmpData } from '../lib/ampDist.ts';
 import { parseUsStocksDataset, type UsStocksDataset } from '../lib/usStocks.ts';
 import { parseIsinTickerData, type IsinTickerData } from '../lib/isinTickerData.ts';
 import { parseUsEtfHoldingsData, type UsEtfHoldingsData } from '../lib/usEtfHoldings.ts';
@@ -77,6 +78,10 @@ export const fetchCalendar = (signal?: AbortSignal) =>
 /** 隔日加權指數漲跌幅與近 500 日實際高低／維持率（scripts/fetch_nextday.py，進版控） */
 export const fetchNextday = (signal?: AbortSignal) =>
   load<NextdayData>('nextday.json', d => Array.isArray(d.bands), signal);
+
+/** 加權指數 2000 年起每日振幅分布與均值回歸（scripts/fetch_nextday.py，進版控；缺檔回 null 由前端退回近 500 日樣本） */
+export const fetchAmp = (signal?: AbortSignal) =>
+  load<AmpData>('amp.json', d => Boolean(d.all && d.today && Array.isArray(d.days)), signal);
 
 /** 可轉債（scripts/fetch_cb.py，部署時產生） */
 let cbPromise: Promise<CbData | null> | null = null;

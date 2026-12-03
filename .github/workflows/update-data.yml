@@ -32,7 +32,7 @@ concurrency:
 #   配息   dividends.json, yields.json          交易所公告，不碰 FinLab／MoneyDJ
 #   台股   etfs.json, taiwan_etf_list.html      名單 + MoneyDJ + FinLab 報酬率
 #   美股   us_etfs.json                         Nasdaq 名單 + FinLab 價格
-#   價平和 atm.json, settle.json, nextday.json  期交所選擇權行情、結算價歷史（累積式）、隔日漲跌幅
+#   價平和 atm.json, settle.json, nextday.json, amp.json  期交所選擇權行情、結算價歷史（累積式）、隔日漲跌幅與每日振幅分布
 #   個股   fin_history.json, defensive.json     公開資訊觀測站（累積式）、民生股建議持有價（FinMind）
 #   散戶   retail.json                          期交所三大法人＋全市場未沖銷（累積式）
 #   換股   active_holdings.json                 各投信官網的主動式 ETF 持股（累積式）
@@ -80,7 +80,7 @@ jobs:
       DIV_FILES: app/public/data/dividends.json app/public/data/yields.json
       TW_FILES: app/public/data/etfs.json taiwan_etf_list.html
       US_FILES: app/public/data/us_etfs.json
-      ATM_FILES: app/public/data/atm.json app/public/data/settle.json app/public/data/nextday.json
+      ATM_FILES: app/public/data/atm.json app/public/data/settle.json app/public/data/nextday.json app/public/data/amp.json
       STOCK_FILES: app/public/data/fin_history.json app/public/data/defensive.json
       RETAIL_FILES: app/public/data/retail.json
       HOLD_FILES: app/public/data/active_holdings.json
@@ -263,9 +263,10 @@ jobs:
           # 結算價歷史（settle.json，網站結算價預測頁的前次結算與走勢）：靠 atm.json 的到期日，
           # 抓不到不擋價平和（下次會補）
           python scripts/fetch_settle.py || echo "::warning title=結算價歷史::fetch_settle.py 失敗，settle.json 保留前一版"
-          # 隔日加權指數漲跌幅（nextday.json，結算價頁）：FinMind 抓不到就保留前一版
-          python scripts/fetch_nextday.py || echo "::warning title=隔日漲跌幅::fetch_nextday.py 失敗，nextday.json 保留前一版"
-          cd app && node --test tests/atm.test.ts
+          # 隔日加權指數漲跌幅（nextday.json）與每日振幅分布（amp.json）：FinMind 抓不到就保留前一版
+          python scripts/fetch_nextday.py || echo "::warning title=隔日漲跌幅::fetch_nextday.py 失敗，nextday.json 與 amp.json 保留前一版"
+          python scripts/test_fetch_nextday.py
+          cd app && node --test tests/atm.test.ts tests/nextday.test.ts tests/ampDist.test.ts
 
       # ── 區塊五：個股財報 ───────────────────────────────────────────────
       # 那些端點只回當期，所以 fin_history.json 是逐期累積的，而且要進版控 ——

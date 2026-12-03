@@ -39,6 +39,7 @@ from datetime import date, datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'app', 'public', 'data', 'nextday.json')
+AMP_OUT = os.path.join(ROOT, 'app', 'public', 'data', 'amp.json')
 TPE = timezone(timedelta(hours=8))
 UA = {'User-Agent': 'Mozilla/5.0 (compatible; TaiwanETF/1.0; +https://allenchiwei.github.io/taiwan-etf/) next-day range'}
 FINMIND_API = 'https://api.finmindtrade.com/api/v4/data'
@@ -418,11 +419,297 @@ def build(rows, hol, today=None, maint=None, iv=None, chips=None):
 
 
 
+# ── 每日振幅分布與均值回歸（2026-12-03，輸出至 app/public/data/amp.json）────────
+# 獨立成檔的理由：2000 年起約 6,600+ 交易日序列約 170 KB；nextday.json（87 KB）同時給市場總覽與
+# 對帳單頁讀，拆開可避免拖慢其他頁，也不動既有的通道模型與欄位。共用同一次 FinMind 請求，不多花額度。
+AMP_BIN_STEP = 0.25
+AMP_BIN_MAX = 6.0
+AMP_BINS = 24
+AMP_CURVE_STEP = 0.1
+AMP_CURVE_X0 = 0.05
+AMP_CURVE_N = 60
+AMP_QUINTILE_LABELS = (u'最低 20%', u'20–40%', u'40–60%', u'60–80%', u'最高 20%')
+
+
+def amp_moments(xs):
+    u"""平均、樣本標準差、偏態、超額峰態、Jarque-Bera 與精確卡方(df=2) p-value（exp(-JB/2)）。"""
+    n = len(xs)
+    if n < 2:
+        return {'mean': 0.0, 'sd': 0.0, 'skew': 0.0, 'kurt': 0.0, 'jb': 0.0, 'jbP': 1.0}
+    mu = sum(xs) / n
+    diffs = [x - mu for x in xs]
+    m2 = sum(d * d for d in diffs) / n
+    sd = math.sqrt(m2 * n / (n - 1))
+    if m2 <= 0:
+        return {'mean': round(mu, 4), 'sd': 0.0, 'skew': 0.0, 'kurt': 0.0, 'jb': 0.0, 'jbP': 1.0}
+    m3 = sum(d * d * d for d in diffs) / n
+    m4 = sum(d * d * d * d for d in diffs) / n
+    skew = m3 / (m2 ** 1.5)
+    kurt = m4 / (m2 * m2) - 3.0
+    jb = (n / 6.0) * (skew * skew + (kurt * kurt) / 4.0)
+    jb_p = math.exp(-jb / 2.0) if jb < 700.0 else 0.0
+    return {
+        'mean': round(mu, 4),
+        'sd': round(sd, 4),
+        'skew': round(skew, 3),
+        'kurt': round(kurt, 3),
+        'jb': round(jb, 1),
+        'jbP': round(jb_p, 6),
+    }
+
+
+def amp_ar1_log(xs):
+    u"""對數振幅一階自回歸 ln(a_{t+1}) = α + φ·ln(a_t) + ε 與半衰期 -ln(2)/ln(φ)（天）。"""
+    pairs = [(math.log(xs[i]), math.log(xs[i + 1]))
+             for i in range(len(xs) - 1) if xs[i] > 0 and xs[i + 1] > 0]
+    n = len(pairs)
+    if n < 10:
+        return {'n': n, 'ar1': None, 'r2': None, 'halfLife': None}
+    mu_x = sum(p[0] for p in pairs) / n
+    mu_y = sum(p[1] for p in pairs) / n
+    sxx = sum((p[0] - mu_x) ** 2 for p in pairs)
+    syy = sum((p[1] - mu_y) ** 2 for p in pairs)
+    sxy = sum((p[0] - mu_x) * (p[1] - mu_y) for p in pairs)
+    if sxx <= 0:
+        return {'n': n, 'ar1': 0.0, 'r2': 0.0, 'halfLife': None}
+    phi = sxy / sxx
+    r2 = (sxy * sxy) / (sxx * syy) if syy > 0 else 0.0
+    hl = (-math.log(2.0) / math.log(phi)) if 0.0 < phi < 1.0 else None
+    return {
+        'n': n,
+        'ar1': round(phi, 4),
+        'r2': round(r2, 4),
+        'halfLife': round(hl, 2) if hl is not None else None,
+    }
+
+
+def amp_acf_log(xs, lags):
+    u"""對數振幅在各落後天數的自相關 [[lag, r], …]（樣本不足的 lag 略過）。"""
+    lx = [math.log(x) for x in xs if x > 0]
+    out = []
+    for lag in lags:
+        n = len(lx) - lag
+        if n < 30:
+            continue
+        a, b = lx[:-lag], lx[lag:]
+        ma, mb = sum(a) / n, sum(b) / n
+        sab = sum((p - ma) * (q - mb) for p, q in zip(a, b))
+        saa = sum((p - ma) ** 2 for p in a)
+        sbb = sum((q - mb) ** 2 for q in b)
+        if saa > 0 and sbb > 0:
+            out.append([lag, round(sab / math.sqrt(saa * sbb), 3)])
+    return out
+
+
+def amp_regime_persist(xs, mult=2.0, window=20, ahead=(20, 60)):
+    u"""高波動期延續：window 日均振幅 ≥ 長期平均 × mult 的日子，之後 N 天的平均振幅（事後歷史統計，日子會重疊）。"""
+    n = len(xs)
+    if n < window + max(ahead) + 10:
+        return None
+    mean = sum(xs) / n
+    thr = mean * mult
+    run = sum(xs[:window])
+    idx = []
+    for i in range(window - 1, n - max(ahead)):
+        if i >= window:
+            run += xs[i] - xs[i - window]
+        if run / window >= thr:
+            idx.append(i)
+    if not idx:
+        return {'mult': mult, 'window': window, 'thr': round(thr, 2), 'days': 0, 'longMean': round(mean, 2), 'after': []}
+    after = [[k, round(sum(sum(xs[i + 1:i + 1 + k]) / k for i in idx) / len(idx), 2)] for k in ahead]
+    return {'mult': mult, 'window': window, 'thr': round(thr, 2), 'days': len(idx), 'longMean': round(mean, 2), 'after': after}
+
+
+def amp_pct_rank(xs, val):
+    u"""中位百分位（0～100）：(小於次數 + 0.5×等於次數) ÷ 總數 × 100。"""
+    if not xs:
+        return None
+    below = sum(1 for x in xs if x < val)
+    equal = sum(1 for x in xs if x == val)
+    return round((below + 0.5 * equal) / len(xs) * 100.0, 1)
+
+
+def _quintile_index(val, cuts):
+    for i, c in enumerate(cuts):
+        if val <= c:
+            return i + 1
+    return 5
+
+
+def amp_period_stats(sub_days):
+    u"""單一期間（全期或近 5 年）的振幅分布、常態／對數常態檢定、直方圖與五等分條件均值回歸表。"""
+    amps = [x[1] for x in sub_days]
+    n = len(amps)
+    pos = [a for a in amps if a > 0]
+    log_amps = [math.log(a) for a in pos]
+    raw_m = amp_moments(amps)
+    log_m = amp_moments(log_amps)
+
+    qs = {
+        'p5': round(quantile(amps, 0.05), 2),
+        'p10': round(quantile(amps, 0.10), 2),
+        'p25': round(quantile(amps, 0.25), 2),
+        'p50': round(quantile(amps, 0.50), 2),
+        'p75': round(quantile(amps, 0.75), 2),
+        'p90': round(quantile(amps, 0.90), 2),
+        'p95': round(quantile(amps, 0.95), 2),
+        'p99': round(quantile(amps, 0.99), 2),
+    }
+
+    counts = [0] * AMP_BINS
+    overflow = 0
+    for a in amps:
+        if a >= AMP_BIN_MAX:
+            overflow += 1
+        else:
+            idx = max(0, min(AMP_BINS - 1, int(a / AMP_BIN_STEP)))
+            counts[idx] += 1
+
+    # 擬合密度曲線使用未四捨五入的 μ、σ，避免參數取整累積誤差
+    mu_r = sum(amps) / n
+    sd_r = math.sqrt(sum((a - mu_r) ** 2 for a in amps) / max(1, n - 1))
+    mu_l = sum(log_amps) / len(log_amps) if log_amps else 0.0
+    sd_l = (math.sqrt(sum((z - mu_l) ** 2 for z in log_amps) / max(1, len(log_amps) - 1))
+            if len(log_amps) > 1 else 0.0)
+    inv_rt2pi = 1.0 / math.sqrt(2.0 * math.pi)
+    norm_curve, lognorm_curve = [], []
+    for k in range(AMP_CURVE_N):
+        xv = AMP_CURVE_X0 + k * AMP_CURVE_STEP
+        ny = (inv_rt2pi / sd_r) * math.exp(-0.5 * ((xv - mu_r) / sd_r) ** 2) if sd_r > 0 else 0.0
+        ly = ((inv_rt2pi / (xv * sd_l)) * math.exp(-0.5 * ((math.log(xv) - mu_l) / sd_l) ** 2)
+              if sd_l > 0 and xv > 0 else 0.0)
+        norm_curve.append(round(ny, 4))
+        lognorm_curve.append(round(ly, 4))
+
+    pairs = [(amps[i], amps[i + 1]) for i in range(n - 1)]
+    cur_vals = [p[0] for p in pairs]
+    cuts = [quantile(cur_vals, p) for p in (0.20, 0.40, 0.60, 0.80)] if cur_vals else [0.0, 0.0, 0.0, 0.0]
+    cuts_r = [round(c, 2) for c in cuts]
+    buckets = [[] for _ in range(5)]
+    for a0, a1 in pairs:
+        q = _quintile_index(round(a0, 2), cuts_r) - 1
+        buckets[q].append((a0, a1))
+    lo_all = min(cur_vals) if cur_vals else 0.0
+    hi_all = max(cur_vals) if cur_vals else 0.0
+    bounds = [
+        (lo_all, cuts_r[0]), (cuts_r[0], cuts_r[1]), (cuts_r[1], cuts_r[2]),
+        (cuts_r[2], cuts_r[3]), (cuts_r[3], hi_all),
+    ]
+    quintiles = []
+    for q in range(5):
+        grp = buckets[q]
+        lo_b, hi_b = bounds[q]
+        c_mean = round(sum(p[0] for p in grp) / len(grp), 2) if grp else 0.0
+        n_mean = round(sum(p[1] for p in grp) / len(grp), 2) if grp else 0.0
+        n_med = round(quantile([p[1] for p in grp], 0.5), 2) if grp else 0.0
+        quintiles.append({
+            'q': q + 1,
+            'label': AMP_QUINTILE_LABELS[q],
+            'lo': round(lo_b, 2),
+            'hi': round(hi_b, 2),
+            'n': len(grp),
+            'curMean': c_mean,
+            'nextMean': n_mean,
+            'nextMedian': n_med,
+        })
+
+    rev = amp_ar1_log(amps)
+    rev['cuts'] = cuts_r
+    rev['quintiles'] = quintiles
+    # 2026-12-03 Claude 驗收：只看隔一天的 AR(1)（半衰期約 1 天）會誤導——log 振幅自相關衰退很慢
+    # （全期 1 天 0.58、20 天 0.44、120 天 0.33），高波動期會延續數週到數月 → 另給多個落後天數的自相關與「高波動期之後」的平均振幅
+    rev['acf'] = amp_acf_log(amps, (1, 5, 20, 60, 120))
+    rev['persist'] = amp_regime_persist(amps, mult=2.0, window=20, ahead=(20, 60))
+
+    return {
+        'n': n,
+        'from': sub_days[0][0],
+        'to': sub_days[-1][0],
+        'mean': round(raw_m['mean'], 2),
+        'median': qs['p50'],
+        'sd': round(raw_m['sd'], 2),
+        'skew': raw_m['skew'],
+        'kurt': raw_m['kurt'],
+        'quantiles': qs,
+        'normality': {'raw': raw_m, 'log': log_m},
+        'hist': {
+            'step': AMP_BIN_STEP,
+            'max': AMP_BIN_MAX,
+            'counts': counts,
+            'overflow': overflow,
+            'curve': {
+                'step': AMP_CURVE_STEP,
+                'x0': AMP_CURVE_X0,
+                'norm': norm_curve,
+                'lognorm': lognorm_curve,
+            },
+        },
+        'reversion': rev,
+    }
+
+
+def build_amp(rows, today=None):
+    u"""由加權指數日線計算每日振幅分布與均值回歸統計（全期＋近 5 年），輸出至 amp.json。"""
+    raw_days = []
+    for i in range(1, len(rows)):
+        prev_c = rows[i - 1][3]
+        if prev_c <= 0:
+            continue
+        d, h, l, c = rows[i][0], rows[i][1], rows[i][2], rows[i][3]
+        raw_days.append((d, (h - l) / prev_c * 100.0, abs(c - prev_c) / prev_c * 100.0))
+    if len(raw_days) < 30:
+        raise RuntimeError(u'振幅有效交易日不足：%d 天' % len(raw_days))
+
+    last_d = date.fromisoformat(raw_days[-1][0])
+    cut_5y = (last_d - timedelta(days=1826)).isoformat()
+    days_5y = [x for x in raw_days if x[0] >= cut_5y]
+    if len(days_5y) < 30:
+        days_5y = raw_days
+
+    all_stats = amp_period_stats(raw_days)
+    y5_stats = amp_period_stats(days_5y)
+    amps_all = [x[1] for x in raw_days]
+    amps_5y = [x[1] for x in days_5y]
+    cur_a = raw_days[-1][1]
+    cur_c = raw_days[-1][2]
+    cur_a_r = round(cur_a, 2)
+    ma20 = sum(amps_all[-20:]) / min(20, len(amps_all))
+    ma60 = sum(amps_all[-60:]) / min(60, len(amps_all))
+
+    return {
+        'meta': {
+            'updated': (today or datetime.now(TPE).date()).isoformat(),
+            'date': raw_days[-1][0],
+            'since': raw_days[0][0],
+            'days': len(raw_days),
+            'y5From': days_5y[0][0],
+            'y5Days': len(days_5y),
+            'source': u'FinMind TaiwanStockPrice TAIEX（加權指數日線）',
+            'formula': u'每日振幅 = (最高 − 最低) ÷ 前一日收盤（%）；漲跌幅 = |收盤 − 前收| ÷ 前收（%）',
+        },
+        'today': {
+            'date': raw_days[-1][0],
+            'amp': cur_a_r,
+            'chg': round(cur_c, 2),
+            'ma20': round(ma20, 2),
+            'ma60': round(ma60, 2),
+            'pctAll': amp_pct_rank(amps_all, cur_a),
+            'pct5y': amp_pct_rank(amps_5y, cur_a),
+            'quintileAll': _quintile_index(cur_a_r, all_stats['reversion']['cuts']),
+            'quintile5y': _quintile_index(cur_a_r, y5_stats['reversion']['cuts']),
+        },
+        'all': all_stats,
+        'y5': y5_stats,
+        'days': [[d, round(a, 2), round(c, 2)] for d, a, c in raw_days],
+    }
+
+
 def main():
     try:
         rows = load_taiex()
     except Exception as e:                                    # noqa: BLE001
-        log(u'⚠ 加權指數日線抓不到（%s），nextday.json 保留前一版' % str(e)[:80])
+        log(u'⚠ 加權指數日線抓不到（%s），nextday.json 與 amp.json 保留前一版' % str(e)[:80])
         return 0
     doc = build(rows, holidays(), iv=load_iv(), chips=load_chips())
     with io.open(OUT, 'w', encoding='utf-8') as fh:
@@ -433,6 +720,14 @@ def main():
         u'樣本外 99%% 突破 上 %.2f%%／下 %.2f%%；狀態調整 上 ×%.2f 下 ×%.2f'
         % (OUT, m['date'], m['close'], m['next'], m['regime'], m['sigma'] * 100, b99['up'] * 100, b99['dn'] * 100,
            doc['check'][2]['up'] * 100, doc['check'][2]['dn'] * 100, doc['state']['fu'], doc['state']['fd']))
+    amp_doc = build_amp(rows)
+    with io.open(AMP_OUT, 'w', encoding='utf-8') as fh:
+        fh.write(json.dumps(amp_doc, ensure_ascii=False, separators=(',', ':')))
+    at = amp_doc['today']
+    ar = amp_doc['all']['reversion']
+    log(u'%s：%s 振幅 %.2f%%（PR %.1f，20日均 %.2f%%，長期均 %.2f%%）；全期 %d 天對數 AR(1)=%s、半衰期 %s 天'
+        % (AMP_OUT, at['date'], at['amp'], at['pctAll'] or 0.0, at['ma20'], amp_doc['all']['mean'],
+           amp_doc['meta']['days'], ar['ar1'], ar['halfLife']))
     return 0
 
 
