@@ -7,7 +7,8 @@
 /** [美股代號, 公司名稱, 權重%] */
 export type UsEtfHoldingRow = [string, string, number];
 
-/** full＝官網全部持股（Invesco；NEOS 2026-12-03 起用官網 CSV）；top25＝官網僅公開前 25 大（NEOS CSV 抓不到時的退路） */
+/** full＝官網全部持股（Invesco；NEOS、Vanguard VT 2026-12-03 起）；top25＝官網僅公開前 25 大（NEOS CSV 抓不到時的退路）。
+ * VT 的成分代號混有「2330 TT」（台股）、「7203 JP」（海外）與 ISIN，由 overlap.ts usHoldingsOf 分流。 */
 export type UsEtfHoldingBasis = 'full' | 'top25';
 
 export interface UsEtfHoldingEntry {

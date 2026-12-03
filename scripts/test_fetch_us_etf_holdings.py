@@ -282,6 +282,65 @@ class FetchUsEtfHoldingsTests(unittest.TestCase):
         self.assertEqual(fuh.merge_entry(full, top), full, '同一天不可用前 25 大蓋掉全部持股')
         self.assertEqual(fuh.merge_entry(full, top_new), top_new, '較新的日期仍要更新')
 
+    # ── 2026-12-03：VT（Vanguard 全部持股，全球股票）──
+    def test_vanguard_code_mapping(self):
+        c = fuh.vanguard_code
+        self.assertEqual(c('AAPL', 'US0378331005', '037833100'), 'AAPL')
+        self.assertEqual(c('2330', 'TW0002330008', ''), '2330 TT')
+        self.assertEqual(c('7203', 'JP3633400001', ''), '7203 JP')
+        self.assertEqual(c('005930', 'KR7005930003', ''), '005930 KS')
+        self.assertEqual(c('700', 'KYG875721634', ''), '700 HK', '開曼註冊、香港掛牌')
+        self.assertEqual(c('LIN', 'IE000S9YS762', 'G54950103'), 'LIN', '愛爾蘭註冊、美國掛牌（有 CUSIP）')
+        self.assertEqual(c('600519', 'CNE0000018R8', ''), '600519 CH', 'A 股 6 碼')
+        self.assertEqual(c('0939', 'CNE1000002H1', ''), '939 HK', 'H 股去前導 0')
+        self.assertEqual(c('RR/', 'GB00B63H8491', ''), 'RR LN', '英股尾端斜線')
+        self.assertEqual(c('DELTA/F', 'TH0528010Z18', ''), 'DELTA TB', '泰股外資股 /F')
+        self.assertEqual(c('ARAMCO', 'SA14TG012N13', ''), 'SA14TG012N13', '沒有交易所對照的國家保留 ISIN')
+
+    def test_parse_vanguard_weights_from_market_value(self):
+        data = {'holdingDetails': {'asOfDate': '10/31/2026', 'equityHoldings': [
+            {'securityType': 'EQ.STOCK', 'ticker': 'AAPL', 'isin': 'US0378331005', 'cusip': '037833100',
+             'securityLongDescription': 'Apple Inc', 'marketValuePercentage': '4.00%', 'marketValueBaseCurrency': '$4,000'},
+            {'securityType': 'EQ.STOCK', 'ticker': '2330', 'isin': 'TW0002330008',
+             'securityLongDescription': 'TSMC', 'marketValuePercentage': '1.00%', 'marketValueBaseCurrency': '$1,000'},
+            {'securityType': 'EQ.STOCK', 'ticker': '9999', 'isin': 'JP3000000009',
+             'securityLongDescription': 'Tiny KK', 'marketValuePercentage': '0.00%', 'marketValueBaseCurrency': '$3'},
+            {'securityType': 'EQ.RIGHT', 'ticker': 'XR', 'isin': 'US0000000001',
+             'securityLongDescription': 'Some Right', 'marketValuePercentage': '0.00%', 'marketValueBaseCurrency': '$5'},
+        ]}}
+        asof, rows = fuh.parse_vanguard(data)
+        self.assertEqual(asof, '2026-10-31')
+        self.assertEqual(rows[0], ['AAPL', 'Apple Inc', 4.0])
+        self.assertEqual(rows[1], ['2330 TT', 'TSMC', 1.0])
+        self.assertEqual(rows[2], ['9999 JP', 'Tiny KK', 0.003], '官網顯示 0.00% 的小持股改用市值換算')
+        self.assertEqual(len(rows), 3, '認購權證／權利排除')
+
+    def test_vanguard_monthly_not_refetched_within_30_days(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, 'us_etf_holdings.json')
+            seed = {'meta': {}, 'etfs': {'VT': {'asof': '2026-10-31', 'src': u'Vanguard 官網', 'basis': 'full',
+                                                 'rows': [['AAPL', 'Apple', 4.0]]}}}
+            with io.open(out_path, 'w', encoding='utf-8') as fh:
+                json.dump(seed, fh)
+            calls = []
+
+            class Client(object):
+                def fetch_text(self, provider, url, accept):
+                    calls.append(url)
+                    raise RuntimeError('should not fetch')
+
+            saved = dict(fuh.US_ETF_SOURCES)
+            try:
+                fuh.US_ETF_SOURCES.clear()
+                fuh.US_ETF_SOURCES['VT'] = saved['VT']
+                ok, errs, _ = fuh.run_fetch(out_path=out_path, client=Client(), today_iso='2026-11-20')
+                self.assertEqual((ok, errs, calls), (1, [], []), '20 天內不重抓')
+                ok2, errs2, _ = fuh.run_fetch(out_path=out_path, client=Client(), today_iso='2026-12-03')
+                self.assertEqual(len(calls), 1, '超過 30 天要重抓')
+            finally:
+                fuh.US_ETF_SOURCES.clear()
+                fuh.US_ETF_SOURCES.update(saved)
+
     def test_verify_doc_qqq_rules(self):
         # 100 檔 QQQ 合計 99.0% + 20 檔 QQQI 合計 65.0% -> 通過
         qqq_rows = [['S%03d' % i, 'Stock %d' % i, 0.99] for i in range(100)]
@@ -293,6 +352,7 @@ class FetchUsEtfHoldingsTests(unittest.TestCase):
                 'QQQM': {'asof': '2026-11-25', 'src': u'Invesco 官網', 'basis': 'full', 'rows': qqq_rows},
                 'QQQI': {'asof': '2026-11-25', 'src': u'NEOS 官網', 'basis': 'top25', 'rows': qqqi_rows},
                 'SPYI': {'asof': '2026-11-25', 'src': u'NEOS 官網', 'basis': 'top25', 'rows': qqqi_rows},
+                'VT': {'asof': '2026-10-31', 'src': u'Vanguard 官網', 'basis': 'full', 'rows': qqq_rows},
             },
         }
         errs, warns = fuh.verify_doc(good)

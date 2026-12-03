@@ -38,6 +38,8 @@ export const CHANGELOG: ChangeDay[] = [
     items: [
       { kind: 'improve', to: '/dividend',
         text: 'QQQI、SPYI 的成分股改用發行商官網公布的全部持股（QQQI 約 100 檔、SPYI 約 500 檔），持股健檢與配息試算不再只看到前 25 大。' },
+      { kind: 'new', to: '/dividend',
+        text: '持股健檢可以拆開 VT（全世界股票 ETF）約一萬檔全部持股：其中的台股（台積電等）會和台股 ETF 合併計算，日、韓、港、陸、歐股等也分國別列出（Vanguard 官網每月更新）。' },
     ],
   },
   {

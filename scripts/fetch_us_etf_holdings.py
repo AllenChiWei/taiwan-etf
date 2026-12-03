@@ -53,6 +53,7 @@ US_ETF_SOURCES = {
     'QQQM': {'provider': 'invesco'},
     'QQQI': {'provider': 'neos'},
     'SPYI': {'provider': 'neos'},
+    'VT': {'provider': 'vanguard', 'fund_id': '3141'},
 }
 
 PROVIDER_META = {
@@ -67,7 +68,32 @@ PROVIDER_META = {
         # neosfunds.com robots.txt 指定 Crawl-delay: 10，保留緩衝避免踩線
         'delay': 10.5,
     },
+    'vanguard': {
+        'src': u'Vanguard 官網',
+        'basis': 'full',
+        'delay': 2.0,
+        # 月資料（月底持股，約月中公布）：前一版距今不到 30 天就不重抓（一次約 5 MB）
+        'refresh_days': 30,
+    },
 }
+
+# Vanguard：investor.vanguard.com robots.txt 只擋 /images/、/static/、/404。
+# 官網 VT 頁面持股元件（funds-web-components portfolio-composition.js）用的端點；fund_id 3141＝VT。
+VANGUARD_URL = 'https://investor.vanguard.com/irr/funds/profile/{fund_id}-AdditionalFundData'
+
+# 海外成分：ISIN 國別 → 網站持股健檢認得的交易所代碼（app/src/lib/portfolioXray.ts EXCH_ALIAS）。
+# 台股（TW）輸出「代號 TT」，前端 usHoldingsOf 轉成純代號，和台股 ETF 的同一家公司合併。
+_ISIN_EXCH = {
+    'US': 'US', 'JP': 'JP', 'KR': 'KS', 'HK': 'HK', 'IN': 'IN', 'GB': 'LN', 'FR': 'FP', 'DE': 'GR',
+    'CH': 'SW', 'NL': 'NA', 'SE': 'SS', 'DK': 'DC', 'NO': 'NO', 'FI': 'FH', 'BE': 'BB', 'IT': 'IM',
+    'ES': 'SM', 'AT': 'AV', 'AU': 'AU', 'NZ': 'NZ', 'SG': 'SP', 'CA': 'CN', 'BR': 'BZ', 'MX': 'MM',
+    'ZA': 'SJ', 'IL': 'IT', 'MY': 'MK', 'TH': 'TB', 'ID': 'IJ', 'PH': 'PM', 'VN': 'VN',
+}
+# 註冊在境外、實際在美國或香港掛牌的公司（Linde、Accenture、騰訊、嘉年華…）
+_OFFSHORE = frozenset({'IE', 'BM', 'KY', 'LU', 'JE', 'GG', 'IM', 'AN', 'LR', 'PR', 'MH', 'CY', 'VG',
+                       'PA', 'MU', 'BS', 'CW'})
+_VANGUARD_SKIP_TYPES = ('EQ.RIGHT', 'EQ.WRT')
+_ISIN_RE = re.compile(r'^[A-Z]{2}[A-Z0-9]{9}\d$')
 
 INVESCO_URL = (
     'https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/'
@@ -240,6 +266,87 @@ def parse_invesco(data):
         if w > 0:
             rows.append([ticker, name, w])
     return asof, normalize_rows(rows)
+
+
+# ── Vanguard（JSON，全球股票）純解析 ──────────────────────────────
+
+def _money(value):
+    s = str(value or '').replace('$', '').replace(',', '').strip()
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def vanguard_code(ticker, isin, cusip):
+    u"""Vanguard 成分 → 網站代號：美股 AAPL、台股「2330 TT」、海外「7203 JP」、對不上的國家用 ISIN。"""
+    t = re.sub(r'\s+', '', str(ticker or '').upper()).rstrip('/')
+    t = re.sub(r'/F$', '', t)                      # 泰股外資股 DELTA/F
+    isin = str(isin or '').strip().upper()
+    cc = isin[:2] if _ISIN_RE.match(isin) else ''
+    if not t:
+        return isin if cc else ''
+    if cc == 'TW':
+        return '%s TT' % t if re.match(r'^\d{4}[0-9A-Z]{0,2}$', t) else ''
+    if cc == 'CN':                                  # A 股 6 碼在上海／深圳，H 股短碼在香港
+        if t.isdigit():
+            return '%s CH' % t if len(t) == 6 else '%s HK' % t.lstrip('0')
+        return isin
+    if cc in _OFFSHORE:
+        if t.isdigit():
+            return '%s HK' % t.lstrip('0')
+        if str(cusip or '').strip():
+            return norm_us_ticker(t)
+        return isin
+    if cc == 'US':
+        return norm_us_ticker(t)
+    exch = _ISIN_EXCH.get(cc)
+    if exch:
+        if exch == 'HK' and t.isdigit():
+            t = t.lstrip('0')
+        return '%s %s' % (t, exch)
+    return isin if cc else ''
+
+
+def parse_vanguard(data):
+    u"""解析 Vanguard AdditionalFundData，回傳 (asof, rows)。
+
+    官網百分比只到小數 2 位（約 8,000 檔顯示 0.00%），改用市值換算：以權重 ≥ 0.5% 的大型持股
+    估出 1% 對應的市值，全部持股都依市值折算，權重合計接近股票部位真實比例。"""
+    det = (data or {}).get('holdingDetails') if isinstance(data, dict) else None
+    if not isinstance(det, dict):
+        return None, []
+    asof = norm_date(det.get('asOfDate'))
+    eq = det.get('equityHoldings')
+    if not isinstance(eq, list) or not eq:
+        return asof, []
+    big_mv = big_pct = 0.0
+    for h in eq:
+        p = _parse_weight(h.get('marketValuePercentage'))
+        if p >= 0.5:
+            big_mv += _money(h.get('marketValueBaseCurrency'))
+            big_pct += p
+    if big_mv <= 0 or big_pct <= 0:
+        return asof, []
+    per_pct = big_mv / big_pct
+    merged = {}
+    for h in eq:
+        if str(h.get('securityType') or '') in _VANGUARD_SKIP_TYPES:
+            continue
+        code = vanguard_code(h.get('ticker'), h.get('isin'), h.get('cusip'))
+        if not code:
+            continue
+        w = _money(h.get('marketValueBaseCurrency')) / per_pct
+        if not (w > 0):
+            continue
+        name = re.sub(r'\s+', ' ', str(h.get('securityLongDescription') or '').strip())
+        if code in merged:
+            merged[code][2] += w
+        else:
+            merged[code] = [code, name or code, w]
+    rows = [[c, n, round(w, 5)] for c, n, w in merged.values() if round(w, 5) > 0]
+    rows.sort(key=lambda r: (-r[2], r[0]))
+    return asof, rows
 
 
 # ── NEOS（CSV 全部持股）純解析 ────────────────────────────────────
@@ -544,6 +651,10 @@ def fetch_one(ticker, spec, client):
         if not asof or not rows:
             return None
         return {'asof': asof, 'src': meta['src'], 'basis': basis, 'rows': rows}
+    elif provider == 'vanguard':
+        url = VANGUARD_URL.format(fund_id=spec['fund_id'])
+        text = client.fetch_text(provider, url, 'application/json, */*;q=0.8')
+        asof, rows = parse_vanguard(json.loads(text))
     else:
         raise ValueError(u'不支援的 provider: %s' % provider)
 
@@ -575,9 +686,18 @@ def run_fetch(out_path=OUT, only=None, client=None, today_iso=None):
     http = client or ThrottledClient()
     ok_count = 0
 
+    today = datetime.strptime(today_iso, '%Y-%m-%d').date() if today_iso else datetime.now(TPE).date()
     for ticker, spec in targets:
         provider = spec['provider']
         src_name = PROVIDER_META[provider]['src']
+        refresh = PROVIDER_META[provider].get('refresh_days')
+        prev = etfs_out.get(ticker) or {}
+        if refresh and prev.get('asof') and DATE_RE.match(prev['asof']) and not only_set:
+            age = (today - datetime.strptime(prev['asof'], '%Y-%m-%d').date()).days
+            if age <= refresh:
+                log(u'  %-5s %-12s %s 月資料距今 %d 天，不重抓' % (ticker, src_name, prev['asof'], age))
+                ok_count += 1
+                continue
         try:
             entry = fetch_one(ticker, spec, http)
         except Exception as e:  # noqa: BLE001
@@ -603,7 +723,7 @@ def run_fetch(out_path=OUT, only=None, client=None, today_iso=None):
         'meta': {
             'updated': today_iso or datetime.now(TPE).date().isoformat(),
             'count': len(etfs_out),
-            'source': u'Invesco 官網（QQQ、QQQM 全部持股）與 NEOS 官網（QQQI、SPYI 全部持股，失敗時前 25 大）',
+            'source': u'Invesco 官網（QQQ、QQQM 全部持股）、NEOS 官網（QQQI、SPYI 全部持股，失敗時前 25 大）與 Vanguard 官網（VT 全部持股，月資料）',
             'errors': errors,
         },
         'etfs': dict(sorted(etfs_out.items())),

@@ -131,7 +131,11 @@ export function usHoldingsOf(
     if (!ticker || !(pct > 0)) continue;
     // BRK B 這類空白分隔股別先轉成點號，再統一補上 US 交易所後綴
     ticker = ticker.replace(/^([A-Z0-9]{1,5})\s+([A-Z])$/, '$1.$2');
-    const key = /\s+[A-Z][A-Z0-9]$/.test(ticker) ? ticker : `${ticker} US`;
+    // 全球型（VT）：台股「2330 TT」轉成純代號併回台股；ISIN（對不上交易所的國家）原樣交給海外解析
+    const tw = ticker.match(/^(\d{4}[0-9A-Z]{0,2})\s+TT$/);
+    const key = tw ? tw[1]
+      : /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(ticker) ? ticker
+      : /\s+[A-Z][A-Z0-9]$/.test(ticker) ? ticker : `${ticker} US`;
     const name = rawName.trim() || ticker;
     const prev = w.get(key);
     w.set(key, {
