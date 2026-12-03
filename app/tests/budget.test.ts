@@ -102,3 +102,17 @@ test('用 ETF 配息支付：張數、市值、二代健保', async () => {
   assert.equal(lotsFor(50000, e, 1).lots, Math.ceil(50000 / (138 * (1 - 0.0211))));
   assert.equal(lotsFor(0, e, 12).lots, 0);
 });
+
+test('announcedDividend：已公告、比最近一次除息還新的現金配息優先（2026-12-03 00981A 0.47 取代 0.63）', async () => {
+  const { announcedDividend } = await import('../src/lib/budget.ts');
+  const cal = [
+    { d: '2026-09-16', code: '00981A', k: '息', cash: 0.63 },
+    { d: '2026-12-16', code: '00981A', k: '息', cash: 0.47 },
+    { d: '2026-12-16', code: '00980A', k: '息', cash: 0.5 },
+    { d: '2026-12-18', code: '00981A', k: '權', cash: null },
+  ];
+  assert.deepEqual(announcedDividend(cal, '00981a', '2026-09-16'), { date: '2026-12-16', cash: 0.47 });
+  assert.equal(announcedDividend(cal, '00981A', '2026-12-16'), null, '已除息、dividends.json 已更新就不再用預告');
+  assert.equal(announcedDividend(undefined, '00981A', ''), null, '沒有行事曆資料照舊');
+  assert.equal(announcedDividend(cal, '0056', '2026-01-01'), null);
+});

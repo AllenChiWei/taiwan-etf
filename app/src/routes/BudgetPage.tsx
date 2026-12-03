@@ -14,8 +14,8 @@ import { useVaultExpiry } from '../hooks/useVaultExpiry';
 import { Locked } from './QBPage';
 import { ghWrite, readEncrypted, readToken, type Src } from '../lib/ghSync';
 import {
-  byCategory, categories, cleanBudget, EVERY, lotsFor, monthTotals, newId, NHI_MIN, paysIn, perYear, PRESETS, scheduleText, yearTotal,
-  type BudgetData, type BudgetItem, type Every,
+  announcedDividend, byCategory, categories, cleanBudget, EVERY, lotsFor, monthTotals, newId, NHI_MIN, paysIn, perYear, PRESETS, scheduleText, yearTotal,
+  type BudgetData, type BudgetItem, type CalExdiv, type Every,
 } from '../lib/budget';
 
 const vault = new Vault(`${import.meta.env.BASE_URL}data/holdings/`, 'twetf.v18.unlock');
@@ -92,7 +92,9 @@ function Board({ loaded }: { loaded: Loaded }) {
   const peak = months.reduce((a, x) => (x.total > a.total ? x : a), months[0]);
   const fixed = months[0].fixed;
   const max = Math.max(1, ...months.map(x => x.total));
-  const inMonth = items.filter(x => !x.off && paysIn(x, month)).sort((a, b) => b.amount - a.amount);
+  // 2026-12-03 使用者：暫停的項目在每月明細看不到、以為不見了 → 一起列出（變淡、標暫停中），金額照舊不算進合計
+  const inMonth = items.filter(x => paysIn(x, month)).sort((a, b) => Number(Boolean(a.off)) - Number(Boolean(b.off)) || b.amount - a.amount);
+  const offItems = items.filter(x => x.off);
   const sorted = useMemo(() => [...items].sort((a, b) =>
     catList.indexOf(a.cat) - catList.indexOf(b.cat) || perYear(b) - perYear(a)), [items, catList]);
   const presets = PRESETS.filter(p => !items.some(x => x.name === p.name));
@@ -199,9 +201,9 @@ function Board({ loaded }: { loaded: Loaded }) {
           {inMonth.length === 0 ? <p className="text-[12px] text-faint">這個月沒有要付的項目。</p> : (
             <ul className="mt-1 space-y-0.5 text-[12.5px]">
               {inMonth.map(x => (
-                <li key={x.id} className="flex items-baseline justify-between gap-2">
-                  <span className="min-w-0 truncate text-ink">{x.name}<span className="ml-1.5 text-[11px] text-faint">{x.cat}・{x.every === 1 ? '每月' : scheduleText(x)}</span></span>
-                  <span className="shrink-0 font-mono text-muted">{money(x.amount)}</span>
+                <li key={x.id} className={`flex items-baseline justify-between gap-2 ${x.off ? 'opacity-50' : ''}`}>
+                  <span className="min-w-0 truncate text-ink">{x.name}<span className="ml-1.5 text-[11px] text-faint">{x.cat}・{x.every === 1 ? '每月' : scheduleText(x)}{x.off ? '・暫停中' : ''}</span></span>
+                  <span className={`shrink-0 font-mono text-muted ${x.off ? 'line-through' : ''}`}>{money(x.amount)}</span>
                 </li>
               ))}
             </ul>
@@ -237,6 +239,11 @@ function Board({ loaded }: { loaded: Loaded }) {
               </tbody>
             </table>
           </div>
+          {offItems.length > 0 && (
+            <p className="mt-1 text-[11px] text-faint">
+              另有 {offItems.length} 項暫停中（{offItems.map(x => x.name).join('、')}），不算進上面的合計；在下方「項目」可以恢復。
+            </p>
+          )}
         </section>
       )}
 
@@ -372,9 +379,16 @@ function ItemForm({ draft, setDraft, cats, onOk, onCancel, input, btn }: {
 
 /* ── 用 ETF 配息支付（2026-11-02 使用者：用 00406A 的配息付這些開銷，算要幾張、多少市值；用最近一次配息估）──
  * 配息、股價取網站的 yields.json（last＝最近一次每股配息、fpy＝一年配幾次、price＝收盤）與 dividends.json（最近一次除息日），
- * 都可以手動改；代號與勾選記在這台裝置（localStorage），不進加密檔。 */
+ * 都可以手動改；代號與勾選記在這台裝置（localStorage），不進加密檔。
+ * 2026-12-03 使用者：00981A 已公告 12-16 除息 0.47 元，這裡還用 09-16 的 0.63 → 行事曆（calendar.json，部署時產生）
+ * 有「已公告、比最近一次除息還新」的配息就優先用它（announcedDividend）。 */
 
-interface PayerQuote { name: string; perUnit: number; fpy: number; price: number; lastDate: string; asof: string }
+interface PayerQuote {
+  name: string; perUnit: number; fpy: number; price: number; lastDate: string; asof: string;
+  /** 已公告還沒除息（或剛除息、dividends.json 還沒更新）的那一次；有的話 perUnit 就是它 */
+  announced?: { date: string; cash: number; prev: number };
+}
+
 const PAYER_KEY = 'twetf.budget.payer';
 
 function loadPrefs(): { code: string; noInvest: boolean; nhi: boolean } {
@@ -402,16 +416,23 @@ function PayerCard({ items }: { items: BudgetItem[] }) {
       fetch(`${base}data/yields.json`).then(r => r.json()),
       fetch(`${base}data/dividends.json`).then(r => r.json()).catch(() => null),
       fetch(`${base}data/etfs.json`).then(r => r.json()).catch(() => null),
-    ]).then(([y, d, e]: [
+      fetch(`${base}data/calendar.json`, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([y, d, e, cal]: [
       { meta?: { asof?: string }; yields?: Record<string, { last?: number; fpy?: number; price?: number }> },
       { dividends?: Record<string, [string, number, number][]> } | null,
       { etfs?: { code?: string; name?: string }[] } | null,
+      { exdiv?: CalExdiv[] } | null,
     ]) => {
       const q = y.yields?.[code];
       if (!q || !q.last || !q.fpy || !q.price) { setQuote(null); setErr(`網站資料裡找不到 ${code} 的配息或股價，請直接在下面填。`); return; }
       const ev = d?.dividends?.[code] ?? [];
       const name = e?.etfs?.find(x => x.code?.toUpperCase() === code)?.name ?? code;
-      const qq = { name, perUnit: q.last, fpy: q.fpy, price: q.price, lastDate: ev.length ? ev[ev.length - 1][0] : '', asof: y.meta?.asof ?? '' };
+      const lastDate = ev.length ? ev[ev.length - 1][0] : '';
+      const ann = announcedDividend(cal?.exdiv, code, lastDate);
+      const qq: PayerQuote = {
+        name, perUnit: ann ? ann.cash : q.last, fpy: q.fpy, price: q.price, lastDate, asof: y.meta?.asof ?? '',
+        ...(ann ? { announced: { date: ann.date, cash: ann.cash, prev: q.last } } : {}),
+      };
       setQuote(qq); setPerUnit(String(qq.perUnit)); setFpy(String(qq.fpy)); setPrice(String(qq.price));
     }).catch(() => setErr('讀不到配息資料，請直接在下面填。'));
   }, [prefs.code]);
@@ -432,7 +453,7 @@ function PayerCard({ items }: { items: BudgetItem[] }) {
     <section className="mt-4 rounded-xl border border-line bg-surface p-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <h2 className="text-sm font-bold text-ink">用 ETF 配息支付</h2>
-        <span className="text-[11px] text-faint">配息用最近一次 × 一年配幾次估</span>
+        <span className="text-[11px] text-faint">配息用最近一次（有已公告的用公告的）× 一年配幾次估</span>
       </div>
       <form className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" onSubmit={ev => { ev.preventDefault(); savePrefs({ ...prefs, code: codeText.trim().toUpperCase() || '00406A' }); }}>
         <label className="flex flex-col text-[11.5px] text-muted">ETF 代號
@@ -449,7 +470,10 @@ function PayerCard({ items }: { items: BudgetItem[] }) {
         </label>
       </form>
       <p className="mt-1 text-[11.5px] text-faint">
-        {quote ? <>{prefs.code} {quote.name}：最近一次配息 {quote.perUnit} 元{quote.lastDate ? `（${quote.lastDate} 除息）` : ''}、一年 {quote.fpy} 次、收盤 {quote.price} 元（{quote.asof}）；年化殖利率約 {yieldPct.toFixed(1)}%。</> : err}
+        {quote ? <>{prefs.code} {quote.name}：{quote.announced
+          ? <>已公告下一次配息 {quote.announced.cash} 元（{quote.announced.date} 除息；前一次 {quote.announced.prev} 元{quote.lastDate ? `、${quote.lastDate} 除息` : ''}）</>
+          : <>最近一次配息 {quote.perUnit} 元{quote.lastDate ? `（${quote.lastDate} 除息）` : ''}</>}
+          、一年 {quote.fpy} 次、收盤 {quote.price} 元（{quote.asof}）；年化殖利率約 {yieldPct.toFixed(1)}%。</> : err}
       </p>
       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-muted">
         <label className="flex items-center gap-1.5"><input type="checkbox" checked={prefs.nhi} onChange={ev => savePrefs({ ...prefs, nhi: ev.target.checked })} />扣二代健保 2.11%（單次配息 ≥ {money(NHI_MIN)} 元）</label>

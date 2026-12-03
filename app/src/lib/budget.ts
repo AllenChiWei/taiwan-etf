@@ -151,6 +151,22 @@ export function cleanBudget(raw: unknown): BudgetData {
  * 配息用「最近一次配息 × 一年配幾次」估（使用者指定；同網站年化殖利率的算法），一張＝1,000 股。
  * 二代健保：單次配息 ≥ 2 萬元扣 2.11%（勾選時才算）；所得稅看個人級距，不在這裡算。 */
 
+/** 行事曆（calendar.json exdiv）的一筆除權息預告。 */
+export type CalExdiv = { d?: string; code?: string; k?: string; cash?: number | null };
+
+/** 行事曆裡這檔已公告、日期比最近一次除息（dividends.json）還新的現金配息，取最新一筆；沒有回 null。
+ * 2026-12-03 使用者：00981A 已公告 12-16 除息 0.47 元，支出預估還在用 09-16 的 0.63。 */
+export function announcedDividend(exdiv: readonly CalExdiv[] | undefined, code: string, lastDate: string): { date: string; cash: number } | null {
+  const want = code.trim().toUpperCase();
+  let best: { date: string; cash: number } | null = null;
+  for (const x of exdiv ?? []) {
+    if ((x.code ?? '').toUpperCase() !== want || !x.d || !(typeof x.cash === 'number' && x.cash > 0)) continue;
+    if (lastDate && x.d <= lastDate) continue;
+    if (!best || x.d > best.date) best = { date: x.d, cash: x.cash };
+  }
+  return best;
+}
+
 export const NHI_RATE = 0.0211;
 export const NHI_MIN = 20000;
 
