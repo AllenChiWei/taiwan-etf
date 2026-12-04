@@ -34,6 +34,13 @@ export interface ChangeDay {
 /** 新到舊。 */
 export const CHANGELOG: ChangeDay[] = [
   {
+    date: '2026-12-04',
+    items: [
+      { kind: 'improve', to: '/settle',
+        text: '結算價預測：證交所看盤在結算時段斷線時，預測數字下方會寫出「數字停在幾點幾分、已幾秒沒更新」，並每 5 秒自動重試；轉接站遇到證交所暫時連不上也會先重試一次，減少數字停住的時間。' },
+    ],
+  },
+  {
     date: '2026-12-03',
     items: [
       { kind: 'new', to: '/nextday',

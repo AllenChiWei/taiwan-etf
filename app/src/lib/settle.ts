@@ -346,3 +346,21 @@ export function settleCardTitle(final: boolean, hasExact: boolean): string {
   if (!final) return '預測最後結算價';
   return hasExact ? '今天的最後結算價（自算，以期交所公告為準）' : '收盤後暫估（等證交所資料校正）';
 }
+
+/**
+ * 2026-12-04 結算日站主回報「結算又卡住」：證交所看盤 13:09～13:12 斷斷續續（轉接站 502），網頁數字停住
+ * 卻只寫「即時指數暫時抓不到」，看不出停在哪、停多久。→ 回傳要顯示的提醒，null＝不用提醒。
+ * - 有錯誤：一律寫「數字停在 HH:MM:SS（已 N 秒沒更新）」＋錯誤。
+ * - 沒錯誤但證交所時間落後 ≥ 30 秒（看盤更新慢）：只在 13:25 前提醒；13:25～收盤證交所本來就停在 13:25 的指數。
+ * nowSec：台北現在秒數；liveT：轉接站回來的證交所揭示時間（HH:MM:SS）。
+ */
+export function settleStaleNote(opts: { nowSec: number; liveT: string; error: string | null; final: boolean }): string | null {
+  const { nowSec, liveT, error, final } = opts;
+  if (final) return error ? `${error}，5 秒後重試` : null;
+  const liveSec = hmsSec(liveT);
+  if (!Number.isFinite(liveSec)) return error ? `${error}，5 秒後重試` : null;
+  const lag = Math.max(0, Math.round(nowSec - liveSec));
+  if (error) return `數字停在 ${liveT}（已 ${lag} 秒沒更新：${error}），每 5 秒自動重試`;
+  if (lag >= 30 && liveSec < SLOT_LAST) return `數字停在 ${liveT}（證交所看盤已 ${lag} 秒沒有新指數），每 5 秒自動重試`;
+  return null;
+}

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import {
   hmsSec, secLabel, predictSettle, settleDates, nextSettle, taipeiNow, strikeNeed, strikesAround, settleCurve,
   isoFromYmd, mergeLiveResponse, collectLivePoints, shouldPollSettle, shouldFetchExact, exactPointsForDate,
-  settleCardTitle, SLOT_FIRST, SLOT_LAST, CLOSE_SEC, POLL_END_SEC, TOTAL, type ExactSeries, type LiveSnapshot, type Point,
+  settleCardTitle, settleStaleNote, SLOT_FIRST, SLOT_LAST, CLOSE_SEC, POLL_END_SEC, TOTAL, type ExactSeries, type LiveSnapshot, type Point,
 } from '../src/lib/settle.ts';
 
 interface Day { date: string; fsp: number; from: string; step: number; v: number[] }
@@ -400,4 +400,19 @@ test('卡片標題：盤中為預測、收盤後未校正為暫估、校正後�
   const calibrated = settleCardTitle(true, true);
   assert.equal(calibrated, '今天的最後結算價（自算，以期交所公告為準）');
   assert.ok(calibrated.includes('最後結算價'));
+});
+
+test('settleStaleNote：斷線時寫出停在哪個時間、停多久（12-04 結算日卡住）', () => {
+  const err = '即時指數暫時抓不到（HTTP 502）';
+  assert.equal(settleStaleNote({ nowSec: hmsSec('13:10:00'), liveT: '13:09:10', error: err, final: false }),
+    `數字停在 13:09:10（已 50 秒沒更新：${err}），每 5 秒自動重試`);
+  // 沒錯誤但證交所時間落後 ≥ 30 秒（13:25 前）
+  assert.match(settleStaleNote({ nowSec: hmsSec('13:12:40'), liveT: '13:12:00', error: null, final: false }) ?? '', /已 40 秒沒有新指數/);
+  // 落後不到 30 秒不提醒
+  assert.equal(settleStaleNote({ nowSec: hmsSec('13:12:20'), liveT: '13:12:00', error: null, final: false }), null);
+  // 13:25 以後證交所本來就停在 13:25，不提醒
+  assert.equal(settleStaleNote({ nowSec: hmsSec('13:28:00'), liveT: '13:25:00', error: null, final: false }), null);
+  // 已收盤（final）：沒錯誤不提醒、有錯誤照舊
+  assert.equal(settleStaleNote({ nowSec: hmsSec('13:40:00'), liveT: '13:33:00', error: null, final: true }), null);
+  assert.equal(settleStaleNote({ nowSec: hmsSec('13:40:00'), liveT: '13:33:00', error: err, final: true }), `${err}，5 秒後重試`);
 });

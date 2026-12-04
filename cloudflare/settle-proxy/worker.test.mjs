@@ -130,6 +130,51 @@ try {
     assert.ok(elapsed >= 3500 && elapsed < 7000, `逾時耗時異常：${Math.round(elapsed)}ms`);
     pass(`getJson 逾時：mis_ohlc 掛起仍於 ${Math.round(elapsed)}ms 用 getStockInfo 回 ok`);
   }
+  // ⑥ 12-04：兩個端點第一次都失敗（520＋逾時那種）→ 重試一次成功就回 ok:true
+  {
+    let calls = 0;
+    globalThis.fetch = async url => {
+      calls++;
+      if (calls <= 2) return new Response('err', { status: 520 });
+      return String(url).includes('getStockInfo')
+        ? new Response(nowBody('20261204', '13:12:05', '41145.78', '42043.09'))
+        : new Response(ohlcBody([[131200, 41142.2], [131205, 41145.78]], '20261204', '42043.09'));
+    };
+    const r = await w.fetch(req(), {});
+    const j = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(j.ok, true);
+    assert.equal(j.t, '13:12:05');
+    assert.equal(calls, 4, '第一次兩個都失敗 → 各重試一次');
+    pass('兩個端點都失敗時重試一次，成功就回 ok');
+  }
+
+  // ⑦ 12-04：重試後仍兩個都失敗 → 502、不給假資料；只重試一次（共 4 次請求）
+  {
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return new Response('err', { status: 520 }); };
+    const r = await w.fetch(req(), {});
+    const j = await r.json();
+    assert.equal(r.status, 502);
+    assert.equal(j.ok, false);
+    assert.equal(calls, 4);
+    pass('重試後仍失敗回 502，只重試一次');
+  }
+
+  // ⑧ 12-04：只有一邊失敗不重試（不拖慢）
+  {
+    let calls = 0;
+    globalThis.fetch = async url => {
+      calls++;
+      return String(url).includes('getStockInfo')
+        ? new Response('err', { status: 520 })
+        : new Response(ohlcBody([[131200, 41142.2]], '20261204', '42043.09'));
+    };
+    const r = await w.fetch(req(), {});
+    assert.equal(r.status, 200);
+    assert.equal(calls, 2);
+    pass('只有一邊失敗時不重試');
+  }
 } finally {
   Date.now = realNow;
   globalThis.fetch = realFetch;

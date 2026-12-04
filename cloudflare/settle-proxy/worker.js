@@ -5,7 +5,7 @@
  * 這支代抓證交所的加權指數（最新一筆＋當天每分鐘收盤），加上 CORS 回給網站。
  *
  * 不是開放代理：只接受 GET /taiex，上游網址寫死，CORS 只放行本站與本機預覽。
- * getStockInfo 與 mis_ohlc 各自獨立請求，任一成功即可回傳；兩者皆失敗時回 502（ok:false），不給假資料。
+ * getStockInfo 與 mis_ohlc 各自獨立請求，任一成功即可回傳；兩者皆失敗時隔 0.3 秒重試一次（12-04），仍失敗才回 502（ok:false），不給假資料。
  *
  * 2026-11-21 加兩件事：
  *   ① 4 秒快取：同一台轉接站 4 秒內的請求共用同一份結果（含正在抓的那一次），
@@ -112,11 +112,24 @@ const fmtHms = n => {
   return `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4)}`;
 };
 
-export async function fromMis() {
-  const [nowRes, ohlcRes] = await Promise.allSettled([
-    getJson(`${MIS_NOW}&_=${Date.now()}`),
-    getJson(`${MIS_OHLC}?_=${Date.now()}`),
+// 2026-12-04 結算日實測：13:09～13:12 證交所看盤兩個端點常同時失敗（getStockInfo 回 520、mis_ohlc 4 秒逾時），
+// 網頁一整分鐘拿到 502、數字停住。→ 兩個都失敗時隔 0.3 秒再各抓一次（逾時放寬到 6 秒）；只有一邊失敗照舊不重試、不拖慢。
+const RETRY_GAP_MS = 300;
+const RETRY_TIMEOUT_MS = 6000;
+
+async function fetchBoth(timeoutMs) {
+  return Promise.allSettled([
+    getJson(`${MIS_NOW}&_=${Date.now()}`, timeoutMs),
+    getJson(`${MIS_OHLC}?_=${Date.now()}`, timeoutMs),
   ]);
+}
+
+export async function fromMis({ retryGapMs = RETRY_GAP_MS } = {}) {
+  let [nowRes, ohlcRes] = await fetchBoth(FETCH_TIMEOUT_MS);
+  if (nowRes.status === 'rejected' && ohlcRes.status === 'rejected') {
+    await new Promise(r => setTimeout(r, retryGapMs));
+    [nowRes, ohlcRes] = await fetchBoth(RETRY_TIMEOUT_MS);
+  }
   const errs = [];
   const errMsg = r => String((r.reason && r.reason.message) || r.reason);
 

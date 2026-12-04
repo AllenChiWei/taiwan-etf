@@ -70,6 +70,8 @@ export async function fetchTaiexLive(signal?: AbortSignal): Promise<TaiexLive> {
     throw new Error('連不上即時指數（轉接站）');
   }
   const j = (await res.json().catch(() => null)) as TaiexLive | null;
+  // 502＝轉接站重試過仍連不上證交所看盤（12-04 結算日 13:09～13:12 發生過），寫清楚是資料源斷線
+  if (res.status === 502) throw new Error('證交所看盤暫時連不上（HTTP 502）');
   if (!res.ok || !j?.ok || !(j.z > 0)) throw new Error(`即時指數暫時抓不到（HTTP ${res.status}）`);
   return j;
 }

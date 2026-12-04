@@ -11,7 +11,7 @@ import { fetchSettleHistory, fetchTaiex5s, fetchTaiexLive, type SettleHistRow, t
 import {
   CLOSE_SEC, TOTAL, collectLivePoints, driftStats, exactPointsForDate, hmsSec, isoFromYmd, mergeLiveResponse,
   nextSettle, predictSettle, secLabel, settleCardTitle, settleCurve, settleDates, settleHistory, shouldFetchExact,
-  shouldPollSettle, strikeNeed, strikesAround, taipeiNow, type ExactSeries, type Prediction,
+  settleStaleNote, shouldPollSettle, strikeNeed, strikesAround, taipeiNow, type ExactSeries, type Prediction,
 } from '../lib/settle';
 import { SettleChart } from './SettleChart';
 import { WEEKDAY_LABEL, weekdayOf } from '../lib/atm';
@@ -203,7 +203,12 @@ export function SettleSection({ page = false }: { page?: boolean }) {
                 {!exact && pred.final && pred.interpolated === 0 && '（證交所每 5 秒資料公布後自動校正）'}
                 {exact && pred.interpolated === 0 && '（證交所每 5 秒資料）'}
               </div>
-              {error && <div className="mt-1 text-[11.5px] text-ink">⚠ {error}，5 秒後重試</div>}
+              {(() => {
+                // 12-04：斷線時寫出數字停在哪個時間、停多久（驗證模式用資料時間當現在，不顯示落後）
+                const note = exact ? (error ? `${error}，5 秒後重試` : null)
+                  : settleStaleNote({ nowSec: demo ? hmsSec(liveToday.t) : now.sec, liveT: liveToday.t, error, final: pred.final });
+                return note && <div className="mt-1 text-[11.5px] text-ink">⚠ {note}</div>;
+              })()}
               {!pred.final && <StrikeTable pred={pred} z={liveToday.z} />}
               {todayCurve.length > 1 && <SettleChart curve={todayCurve} />}
             </div>
