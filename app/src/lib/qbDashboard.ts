@@ -317,6 +317,9 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
   const C = { a: '#2a78d6', b: '#eb6834', c: '#4a3aa7', up: '#c9302c', down: '#1f8a3b', ink2: '#52514e', ink3: '#85847e',
               line: '#e2e1dc', surface: '#fcfcfb', before: '#85847e' };
   const fmtW = v => v == null || !isFinite(v) ? '—' : (Math.round(v / 1e4) || 0).toLocaleString('zh-TW');   // || 0：不顯示「-0」
+  // 2026-12-05 資安：資料裡的純文字欄位（設定名稱、說明、策略名、代號、池名）塞進 innerHTML 前先跳脫。
+  // 研究腳本寫的說明（notes、note）本來就帶 <b> 等標記，那些照舊當 HTML，不要套這個。
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
   const fmt2 = v => v == null || !isFinite(v) ? '—' : v.toFixed(2);
   const fmt1 = v => v == null || !isFinite(v) ? '—' : v.toFixed(1);
   const pct0 = v => v == null || !isFinite(v) ? '—' : (v * 100).toFixed(0) + '%';
@@ -670,7 +673,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     const before = cum(D.strat_week_before[j]), A = cum(wa.w[j]), B = cum(wb.w[j]);
     const last = a => a.length ? a[a.length - 1] : 0;
     const mdd = a => { let p = 0, m = 0; for (const v of a) { p = Math.max(p, v); m = Math.max(m, p - v); } return m; };
-    $('stratNote').innerHTML = `${s}　·　${state.period}　·　評價前 ${fmtW(last(before))} 萬（回撤 ${fmtW(mdd(before))}）`
+    $('stratNote').innerHTML = `${esc(s)}　·　${esc(state.period)}　·　評價前 ${fmtW(last(before))} 萬（回撤 ${fmtW(mdd(before))}）`
       + `　·　<span style="color:${C.a}">A ${fmtW(last(A))} 萬（回撤 ${fmtW(mdd(A))}）</span>`
       + `　·　<span style="color:${C.b}">B ${fmtW(last(B))} 萬（回撤 ${fmtW(mdd(B))}）</span>`
       + `　·　單位：萬元，原始部位（不做同曝險調整）`;
@@ -711,12 +714,12 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
       <li class="note"><b>口徑：這一頁是「看板理論值」</b>（2026-11-01 統一標準的 ②）：策略每日損益 × 動能，不扣 QT 交易成本，而且假設 B 吃得到策略盤中的每一次進出（QT 實際是每天 13:45 用收盤部位整合一次）。數字會比實盤樂觀，只用來比較「選哪些策略、怎麼加權」的相對好壞；<b>實盤近似（QT 引擎、扣成本，定案用）看「QT 重播」分頁</b>，兩者不能混著比。</li>
       <li>評價前（平均分配）：淨利 ${fmtW(base.net)} 萬、最大回撤 ${fmtW(base.mdd)} 萬、淨利/回撤 ${fmt1(base.nd)}、Sharpe ${fmt2(base.sharpe)}、虧損月 ${pct0(base.loseM)}。</li>
       <li>Sharpe 贏過評價前的設定：${beat.length} 組（共 ${all.length - 1} 組）。</li>
-      <li>淨利/回撤最好：<b>${bestND.c.name}</b>（${fmt1(bestND.m.nd)}）；Sharpe 最好：<b>${bestSh.c.name}</b>（${fmt2(bestSh.m.sharpe)}）。</li>
+      <li>淨利/回撤最好：<b>${esc(bestND.c.name)}</b>（${fmt1(bestND.m.nd)}）；Sharpe 最好：<b>${esc(bestSh.c.name)}</b>（${fmt2(bestSh.m.sharpe)}）。</li>
       <li class="note">提醒：設定越多、期間切得越短，排名越容易只是運氣；要看前半、後半、近期是否都成立。</li></ul>`;
 
     const lc = levOf(state.b, state.c).lev, [li0, li1] = idxRange(), lseg = lc.slice(li0, li1);
-    $('kpiNote').innerHTML = `<span style="color:${C.a}">A</span>＝${ca.name}；<span style="color:${C.b}">B</span>＝${cb.name}（${cb.desc}）；`
-      + `<span style="color:${C.c}">C</span>＝B＋${levByKey[state.c].name}${levOf(state.b, state.c).fallback ? '<b>（這個 B 不是分多空，沒有多空分邊資料，改用定案集成計算）</b>' : ''}（所選期間平均槓桿 ${(lseg.reduce((t, v) => t + v, 0) / lseg.length).toFixed(2)} 倍；`
+    $('kpiNote').innerHTML = `<span style="color:${C.a}">A</span>＝${esc(ca.name)}；<span style="color:${C.b}">B</span>＝${esc(cb.name)}（${esc(cb.desc)}）；`
+      + `<span style="color:${C.c}">C</span>＝B＋${esc(levByKey[state.c].name)}${levOf(state.b, state.c).fallback ? '<b>（這個 B 不是分多空，沒有多空分邊資料，改用定案集成計算）</b>' : ''}（所選期間平均槓桿 ${(lseg.reduce((t, v) => t + v, 0) / lseg.length).toFixed(2)} 倍；`
       + `在「自動槓桿」分頁點任一方法就會換成 C）。${state.scaled ? '同曝險：部位乘上一個固定倍數，讓平均在場倍數與評價前相同（不是複利）。' : '原始部位，不調整。'}`
       + `<br>帳戶層四列以本金 2,800 萬、規模 K 0.05 計算；<b>比較複利（定版 C）要看帳戶年化、回撤%、年化÷回撤%、報酬率 Sharpe</b>，金額型的淨利÷回撤與 Sharpe 會因後期部位變大而必然變差。這一頁是看板理論值：沒有扣交易成本與口數上限、假設盤中進出都吃到；實盤規模的結果（QT 引擎、扣成本）看「QT 重播」分頁。`;
     const kp = [['淨利（萬）', A.net, B.net, Cm.net, fmtW, true], ['最大回撤（萬）', A.mdd, B.mdd, Cm.mdd, fmtW, false],
@@ -845,7 +848,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
         <td class="gap">${money(tot(a, r => r.net))}</td><td></td><td class="gap">${money(tot(b, r => r.net))}</td><td></td><td></td>
         <td class="gap">${money(tot(cc, r => r.net))}</td><td></td><td></td>
         <td class="gap">${money(tot(b, r => r.net) - tot(e, r => r.net))}</td><td>${money(tot(b, r => r.net) - tot(a, r => r.net))}</td><td>${money(tot(cc, r => r.net) - tot(b, r => r.net))}</td></tr>
-      <tr><td class="note" colspan="15" style="text-align:left">A＝${ca.name}；B＝${cb.name}；C＝B＋${levByKey[state.c].name}；${years[years.length - 1]} 年只到 ${D.range[1]}；${years[0]} 年從 ${D.range[0]} 起</td></tr></tbody>`;
+      <tr><td class="note" colspan="15" style="text-align:left">A＝${esc(ca.name)}；B＝${esc(cb.name)}；C＝B＋${esc(levByKey[state.c].name)}；${years[years.length - 1]} 年只到 ${D.range[1]}；${years[0]} 年從 ${D.range[0]} 起</td></tr></tbody>`;
 
     // 策略 × 年／月：評價前 = strat_month_before；B = strat_month[B] × 同曝險倍數
     const kb = kOf(state.b), p0 = D.strat_month_before, pb = D.strat_month[state.b], S = D.strategies;
@@ -854,7 +857,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     D.months.forEach((m, i) => (yIdx[m.slice(0, 4)] ||= []).push(i));
     const ys = Object.keys(yIdx);
     const sumIdx = (j, idx) => idx.reduce((t, i) => t + val(j, i), 0);
-    const strRow = (j, cells, total) => `<tr class="clickable" data-j="${j}"><td>${S[j]}</td>${cells.map(v => `<td>${money(v)}</td>`).join('')}<td class="gap">${money(total)}</td></tr>`;
+    const strRow = (j, cells, total) => `<tr class="clickable" data-j="${j}"><td>${esc(S[j])}</td>${cells.map(v => `<td>${money(v)}</td>`).join('')}<td class="gap">${money(total)}</td></tr>`;
     const colTot = idxs => idxs.map(idx => S.reduce((t, _, j) => t + sumIdx(j, idx), 0));
     const yt = colTot(ys.map(y => yIdx[y]));
     $('tStratYear').innerHTML = `<thead><tr><th>策略</th>${ys.map(y => `<th>${y}</th>`).join('')}<th class="gap">合計</th></tr></thead>
@@ -927,8 +930,8 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
       return typeof a === 'string' ? a.localeCompare(b) * cfgSort.dir : ((a ?? -1e18) - (b ?? -1e18)) * cfgSort.dir; });
     const cell = (r, c) => {
       const v = r[c];
-      if (c === 'name') return `${v}<span class="tag">${r.key}</span>`;
-      if (c === 'kind') return v;
+      if (c === 'name') return `${esc(v)}<span class="tag">${esc(r.key)}</span>`;
+      if (c === 'kind') return esc(v);
       if (c === 'net' || c === 'mdd' || c === 'worstM') return fmtW(v);
       if (c === 'loseM') return pct0(v);
       if (c === 'scale') return v.toFixed(2);
@@ -938,7 +941,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
       return v;
     };
     $('tCfg').innerHTML = `<thead><tr>${cols.map(([c, l]) => `<th data-c="${c}">${l}${cfgSort.col === c ? (cfgSort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(r => `<tr data-k="${r.key}" class="clickable ${r.key === state.a ? 'sel-a' : ''} ${r.key === state.b ? 'sel-b' : ''}">
+      <tbody>${rows.map(r => `<tr data-k="${esc(r.key)}" class="clickable ${r.key === state.a ? 'sel-a' : ''} ${r.key === state.b ? 'sel-b' : ''}">
         ${cols.map(([c]) => `<td>${cell(r, c)}</td>`).join('')}</tr>`).join('')}</tbody>`;
     $('tCfg').querySelectorAll('th').forEach(th => th.onclick = () => {
       const c = th.dataset.c; cfgSort = { col: c, dir: cfgSort.col === c ? -cfgSort.dir : -1 }; render(); });
@@ -968,7 +971,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     const money = v => `<span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${fmtW(v)}</span>`;
     const tot = k => rows.reduce((t, r) => t + (r[k] || 0), 0);
     $('tStrat').innerHTML = `<thead><tr>${cols.map(([c, l]) => `<th data-c="${c}">${l}${stSort.col === c ? (stSort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(r => `<tr class="clickable" data-j="${r.j}"><td>${r.s}</td><td>${money(r.before)}</td><td>${money(r.a)}</td><td>${money(r.b)}</td><td>${money(r.diff)}</td>
+      <tbody>${rows.map(r => `<tr class="clickable" data-j="${r.j}"><td>${esc(r.s)}</td><td>${money(r.before)}</td><td>${money(r.a)}</td><td>${money(r.b)}</td><td>${money(r.diff)}</td>
         <td>${pct0(r.on)}</td><td>${r.avgw == null ? '—' : r.avgw.toFixed(2)}</td><td>${money(r.r12b)}</td><td>${money(r.r12)}</td></tr>`).join('')}
         <tr style="font-weight:600"><td>合計</td><td>${money(tot('before'))}</td><td>${money(tot('a'))}</td><td>${money(tot('b'))}</td><td>${money(tot('diff'))}</td>
         <td></td><td></td><td>${money(tot('r12b'))}</td><td>${money(tot('r12'))}</td></tr></tbody>`;
@@ -1057,7 +1060,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     ser.CL = ser.BL.map((v, i) => v * lev[i0 + i]); ser.CS = ser.BS.map((v, i) => v * lev[i0 + i]);
     const m = Object.fromEntries(Object.entries(ser).map(([k, x]) => [k, metrics(x, dates)]));
     const ca = cfgByKey[state.a], cb = cfgByKey[state.b];
-    $('sideNote').innerHTML = `A＝${ca.name}；B＝${cb.name}；C＝B＋${levByKey[state.c].name}。期間：${state.period}。`
+    $('sideNote').innerHTML = `A＝${esc(ca.name)}；B＝${esc(cb.name)}；C＝B＋${esc(levByKey[state.c].name)}。期間：${esc(state.period)}。`
       + `多方＝所有 _L 策略、空方＝所有 _S 策略（${D.strategies.filter(x => x.endsWith('_L')).length} 個／${D.strategies.filter(x => x.endsWith('_S')).length} 個）。`
       + `損益＝動能 × 策略損益；QT 序位設定的組合另有取整差異，兩邊加總與上方組合數字可能差一點。`;
     const rows = [['淨利（萬）', 'net', fmtW], ['最大回撤（萬）', 'mdd', fmtW], ['淨利 / 回撤', 'nd', fmt1], ['Sharpe', 'sharpe', fmt2], ['虧損月比例', 'loseM', pct0]];
@@ -1121,7 +1124,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     $('tLev').querySelectorAll('th').forEach(th => th.onclick = () => {
       const c = th.dataset.c; levSort = { col: c, dir: levSort.col === c ? -levSort.dir : (c === 'name' ? 1 : -1) }; renderLev(); });
     $('tLev').querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => { state.c = tr.dataset.k; render(); });
-    $('levNote').innerHTML = `B＝<b>${cfgByKey[state.b].name}</b>，期間：${state.period}。每列＝把該方法套在 B 上的結果；<b>點任一列就設為上方的 C</b>，點欄位名稱排序。`
+    $('levNote').innerHTML = `B＝<b>${esc(cfgByKey[state.b].name)}</b>，期間：${esc(state.period)}。每列＝把該方法套在 B 上的結果；<b>點任一列就設為上方的 C</b>，點欄位名稱排序。`
       + `「比 B」＝淨利/回撤相對 B（關閉）的變化；淨利/回撤與 Sharpe 不受槓桿大小影響，淨利與回撤會隨平均槓桿縮放。`
       + `分類：<b>拉回減碼</b>＝回撤時縮小部位（海龜）；<b>上漲加碼</b>＝接近新高時放大；<b>拉回加碼</b>＝回撤時放大（攤平）；<b>權益曲線</b>＝均線／通道濾網；<b>短期煞車</b>＝急跌、連虧、波動突升。`
       + `研究結論（lev3／lev5_study，兩池 × 前後半都改善才算數）：拉回減碼類最穩；2026-10-13 定案 C 改為「慢速恢復海龜 0.10／0.20／+0.03＋帳戶回撤熔斷」（QT 使用中、C 預設；五池中四池勝過原定案集成、參數鄰近穩健、扣成本後仍較好），原定案集成保留對照；短期煞車與市場狀態類在兩池都沒有穩定改善。`
@@ -1150,7 +1153,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     if (!LR) return;
     $('levResCard').hidden = false;
     const c = LR.current;
-    $('levResNote').innerHTML = `三輪研究共 ${LR.families.reduce((t, f) => t + f.n, 0)} 組參數。目前使用：<b>${c.name}</b> —
+    $('levResNote').innerHTML = `三輪研究共 ${LR.families.reduce((t, f) => t + f.n, 0)} 組參數。目前使用：<b>${esc(c.name)}</b> —
       改善 原本 Export ${(c.g0 * 100).toFixed(1)}%、Export＋Activate ${(c.g1 * 100).toFixed(1)}%，3 年視窗勝率 ${(c.win0 * 100).toFixed(0)}%／${(c.win1 * 100).toFixed(0)}%，平均槓桿 ${c.avg}。
       <b>結論：只有「拉回減碼」類在兩種 QT 穩定有效；短期煞車、市場狀態、拉回加碼、QT inc 都沒有幫助或變差。</b>（產生於 ${LR.generated}）`;
     seg($('segLevRes'), [['all', '全部'], ['good', '有效'], ['bad', '無效／變差']], () => lrFilter, v => { lrFilter = v; renderLevRes(); });
@@ -1167,7 +1170,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     const cols = [['family', '方法'], ['kind', '類型'], ['round', '輪次'], ['n', '組數'], ['ok4', '四段全改善'], ['g0', '原本 Export'],
                   ['g1', 'Export＋Activate'], ['oos', '前推樣本外'], ['win0', '視窗勝率（原）'], ['win1', '視窗勝率（合）'], ['verdict', '判斷']];
     $('tLevRes').innerHTML = `<thead><tr>${cols.map(([k, l]) => `<th class="sortable" data-c="${k}">${l}${lrSort.col === k ? (lrSort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(r => `<tr><td>${r.family}${r.note ? `<div class="note">${r.note}</div>` : ''}</td><td>${r.kind}</td><td>${r.round}</td><td>${r.n}</td>
+      <tbody>${rows.map(r => `<tr><td>${esc(r.family)}${r.note ? `<div class="note">${r.note}</div>` : ''}</td><td>${esc(r.kind)}</td><td>${esc(r.round)}</td><td>${r.n}</td>
         <td><b>${p0(r.ok4)}</b></td><td>${pc(r.g0)}</td><td>${pc(r.g1)}</td><td>${pc(r.oos)}</td><td>${p0(r.win0)}</td><td>${p0(r.win1)}</td>
         <td><b class="${vcls(r.verdict)}">${r.verdict}</b></td></tr>`).join('')}</tbody>`;
     $('tLevRes').querySelectorAll('th').forEach(th => th.onclick = () => {
@@ -1194,7 +1197,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     const p1 = v => (v * 100).toFixed(1) + '%';
     const cls = (v, b, hib = true) => Math.abs(v - b) < 1e-4 ? '' : (hib ? v > b : v < b) ? 'pos' : 'neg';
     $('tCmp').innerHTML = `<thead><tr><th>方法</th><th>倍數</th><th>年化</th><th>最大回撤%</th><th>Calmar</th><th>最差年</th><th class="gap">後半重算 年化</th><th>後半 最大回撤%</th></tr></thead>
-      <tbody>${rows.map(r => `<tr${r === base ? ' class="cur"' : ''}><td>${r.name}</td><td>${r.mult.toFixed(1)}</td>
+      <tbody>${rows.map(r => `<tr${r === base ? ' class="cur"' : ''}><td>${esc(r.name)}</td><td>${r.mult.toFixed(1)}</td>
         <td class="${cls(r.cagr, base.cagr)}">${p1(r.cagr)}</td><td class="${cls(r.mdd_pct, base.mdd_pct, false)}">${p1(r.mdd_pct)}</td>
         <td><b class="${cls(r.calmar, base.calmar)}">${r.calmar.toFixed(2)}</b></td><td>${p1(r.worst_y)}</td>
         <td class="gap">${p1(r.cagr2)}</td><td>${p1(r.mdd2)}</td></tr>`).join('')}</tbody>`;
@@ -1223,7 +1226,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     const P = V.pools;
     const SHORT = { '原本 Export': '原本', 'Export＋Activate': '合併', '網路策略盲測': '盲測' };
     const hd = p => narrow() ? (SHORT[p] || p) : p;
-    $('valMeta').innerHTML = P.map(p => `<b>${p}</b>${narrow() ? `（${SHORT[p]}）` : ''} ${V.res[p].n} 條（${V.res[p].start}～${V.res[p].end}）`).join('；') + `。產生於 ${V.generated}。`;
+    $('valMeta').innerHTML = P.map(p => `<b>${esc(p)}</b>${narrow() ? `（${esc(SHORT[p])}）` : ''} ${esc(V.res[p].n)} 條（${esc(V.res[p].start)}～${esc(V.res[p].end)}）`).join('；') + `。產生於 ${esc(V.generated)}。`;
     $('valNotes').innerHTML = V.notes.map(n => `<li>${n}</li>`).join('');
     const ok = b => b ? `<b class="pos">✔${narrow() ? '' : ' 成立'}</b>` : `<b class="neg">✘${narrow() ? '' : ' 不成立'}</b>`;
     $('tValConcl').className = 'val';
@@ -1238,8 +1241,8 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
       if (names.every(n => num(n) != null)) names.sort((a, b) => num(a) - num(b));
       const best = {};
       for (const p of P) best[p] = Math.max(...V.res[p].sections[i].rows.map(r => r[valM]).filter(v => v != null));
-      return `<div class="note mt"><b>${s0.title}</b></div><div class="tbl-wrap"><table class="val"><thead><tr><th>設定</th>${P.map(p => `<th>${hd(p)}</th>`).join('')}</tr></thead>
-        <tbody>${names.map(n => `<tr><td>${n}</td>${P.map(p => {
+      return `<div class="note mt"><b>${esc(s0.title)}</b></div><div class="tbl-wrap"><table class="val"><thead><tr><th>設定</th>${P.map(p => `<th>${hd(p)}</th>`).join('')}</tr></thead>
+        <tbody>${names.map(n => `<tr><td>${esc(n)}</td>${P.map(p => {
           const r = V.res[p].sections[i].rows.find(x => x.name === n); const v = r ? r[valM] : null;
           return `<td>${v != null && v === best[p] ? `<b class="pos">${fmt(v)}</b>` : fmt(v)}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
     }).join('');
@@ -1286,13 +1289,13 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     const rows = L7.families.slice().sort((x, y) => { const k = l7Sort.col; const a = x[k], c = y[k];
       return typeof a === 'string' ? a.localeCompare(c) * l7Sort.dir : ((+a) - (+c)) * l7Sort.dir; });
     $('tLev7').innerHTML = `<thead><tr>${cols.map(([k, l]) => `<th class="sortable" data-c="${k}">${l}${l7Sort.col === k ? (l7Sort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(r => `<tr><td>${r.family}</td><td>${r.n}</td><td><b>${p0(r.all6)}</b></td><td>${pc(r.med0)}</td><td>${pc(r.med1)}</td><td>${pc(r.med2)}</td>
+      <tbody>${rows.map(r => `<tr><td>${esc(r.family)}</td><td>${esc(r.n)}</td><td><b>${p0(r.all6)}</b></td><td>${pc(r.med0)}</td><td>${pc(r.med1)}</td><td>${pc(r.med2)}</td>
         <td>${pc(r.lopo)}</td><td>${r.lopo_all ? '<b class="pos">是</b>' : '否'}</td><td>${p0(r.win2)}</td></tr>`).join('')}</tbody>`;
     $('tLev7').querySelectorAll('th').forEach(th => th.onclick = () => {
       const k = th.dataset.c; l7Sort = { col: k, dir: l7Sort.col === k ? -l7Sort.dir : (k === 'family' ? 1 : -1) }; renderLev7(); });
     const t = L7.top || [];
     $('tLev7Top').innerHTML = t.length ? `<thead><tr><th>參數</th><th>原本</th><th>合併</th><th>盲測</th><th>最差段</th></tr></thead>
-      <tbody>${t.map(r => `<tr><td>${r.label}</td>${[0, 1, 2].map(k => `<td>${pc(r[`g${k}_nd`])}<br><span class="note">${pc(r[`g${k}_nd1`])}／${pc(r[`g${k}_nd2`])}</span></td>`).join('')}
+      <tbody>${t.map(r => `<tr><td>${esc(r.label)}</td>${[0, 1, 2].map(k => `<td>${pc(r[`g${k}_nd`])}<br><span class="note">${pc(r[`g${k}_nd1`])}／${pc(r[`g${k}_nd2`])}</span></td>`).join('')}
         <td>${pc(r.worst6)}</td></tr>`).join('')}</tbody>` : '<tbody><tr><td>沒有任何參數在六段全部改善。</td></tr></tbody>';
   }
   // ── QT 引擎重播：B 資金方式（不複利／① 原廠步進／② QT 複利）× C 槓桿（qt_replay_web.py → qtreplay.enc）──
@@ -1300,7 +1303,7 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
   const qrPick = new Set(['final', 'r15nc', 'r15p', 'final018']);
   function renderQt() {
     if (!QR) return;
-    $('qtMeta').innerHTML = `${QR.pool}：${QR.n} 條策略，${QR.frm} ～ ${QR.to}；本金 ${(QR.capital / 1e4).toLocaleString('zh-TW')} 萬。產生於 ${QR.generated}。`;
+    $('qtMeta').innerHTML = `${esc(QR.pool)}：${esc(QR.n)} 條策略，${esc(QR.frm)} ～ ${esc(QR.to)}；本金 ${(QR.capital / 1e4).toLocaleString('zh-TW')} 萬。產生於 ${esc(QR.generated)}。`;
     $('qtNotes').innerHTML = QR.notes.map(n => `<li>${n}</li>`).join('');
     $('segQtAcct').innerHTML = '';
     for (const [v, label] of [['B', 'B（原始專案）'], ['C', 'C（實際下單）']]) {
@@ -1326,8 +1329,8 @@ export function mountQbDashboard(root, D, echarts, loadWeek, loadBlend, opts = {
     for (const r of QR.rows) {
       if (r.group !== grp) { grp = r.group; html += `<tr><td colspan="${cols.length + 2}"><b>${grp}</b></td></tr>`; }
       const s = r[A];
-      html += `<tr${r.key === QR.base ? ' class="cur"' : ''}><td>${r.name}</td>`
-        + `<td><input type="checkbox" data-k="${r.key}"${qrPick.has(r.key) ? ' checked' : ''}></td>`
+      html += `<tr${r.key === QR.base ? ' class="cur"' : ''}><td>${esc(r.name)}</td>`
+        + `<td><input type="checkbox" data-k="${esc(r.key)}"${qrPick.has(r.key) ? ' checked' : ''}></td>`
         + cols.map(([k, , fm, dir]) => { const v = s[k]; const c = dir ? cls(v, base[k], dir > 0) : '';
             return `<td>${k === 'mar' ? `<b class="${c}">${fm(v)}</b>` : `<span class="${c}">${fm(v)}</span>`}</td>`; }).join('') + '</tr>';
     }

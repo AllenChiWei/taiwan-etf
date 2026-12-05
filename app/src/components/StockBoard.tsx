@@ -18,7 +18,7 @@ import {
   type RankRow, type Percentile,
 } from '../lib/stock';
 import { bars, zeroY, netTone } from '../lib/chips';
-import { TONE_CLASS } from '../lib/format';
+import { TONE_CLASS, safeUrl } from '../lib/format';
 import { Radar, Donut, type RadarAxis } from './Radar';
 import { fetchMarginState } from '../api/market';
 
@@ -89,8 +89,8 @@ export function InfoSection({ data }: { data: StockData }) {
         <Cell label="董事長" value={i.chair || '—'} />
         <Cell label="公司全名" value={i.full || i.name} />
       </div>
-      {i.site && (
-        <a href={i.site} target="_blank" rel="noopener noreferrer"
+      {safeUrl(i.site) && (
+        <a href={safeUrl(i.site)} target="_blank" rel="noopener noreferrer"
            className="mt-2 inline-block self-start text-[12px] text-accent hover:underline">
           公司網站 ↗
         </a>

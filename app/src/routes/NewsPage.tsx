@@ -16,6 +16,7 @@ import {
   type NewsData, type NewsItem, type Filing,
 } from '../lib/news';
 import { EmptyState } from '../components/EmptyState';
+import { safeUrl } from '../lib/format';
 
 type Tab = 'news' | 'filings';
 
@@ -64,7 +65,7 @@ function DayHeading({ label, count }: { label: string; count: number }) {
 function NewsRow({ item, now, multi }: { item: NewsItem; now: number; multi?: boolean }) {
   return (
     <li className={`border-b border-line/60 py-2 last:border-0 ${multi ? 'lg:last:border-b' : ''}`}>
-      <a href={item.u} target="_blank" rel="noopener noreferrer"
+      <a href={safeUrl(item.u)} target="_blank" rel="noopener noreferrer"
          className="block hover:opacity-80">
         <span className="text-[13.5px] leading-snug font-semibold text-ink">
           {item.t}
@@ -164,7 +165,7 @@ const MARKETS = ['', '上市', '上櫃'];
 function FilingRow({ item, multi }: { item: Filing; multi?: boolean }) {
   return (
     <li className={`border-b border-line/60 py-2 last:border-0 ${multi ? 'lg:last:border-b' : ''}`}>
-      <a href={item.u} target="_blank" rel="noopener noreferrer"
+      <a href={safeUrl(item.u)} target="_blank" rel="noopener noreferrer"
          className="block hover:opacity-80">
         <span className="flex flex-wrap items-baseline gap-x-2">
           <span className="font-mono text-[13px] font-bold text-ink">{item.code}</span>

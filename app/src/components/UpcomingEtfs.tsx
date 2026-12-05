@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { fetchUpcoming } from '../api/extras';
+import { safeUrl } from '../lib/format';
 import {
   stillUpcoming, taipeiToday, daysUntil, pick, STAGE_LABEL,
   type UpcomingData, type Stage,
@@ -85,7 +86,7 @@ export function UpcomingEtfs() {
                     <ul className="mt-1.5 border-t border-line/60 pt-1">
                       {it.news.slice(0, 3).map(([t, u, d]) => (
                         <li key={u} className="py-0.5 text-[12px]">
-                          <a href={u} target="_blank" rel="noopener noreferrer"
+                          <a href={safeUrl(u)} target="_blank" rel="noopener noreferrer"
                              className="text-ink hover:text-accent hover:underline">{t}</a>
                           <span className="ml-1.5 text-[10.5px] text-faint">{d.slice(5)}</span>
                         </li>
@@ -99,8 +100,8 @@ export function UpcomingEtfs() {
                               aria-expanded={expanded} className="font-semibold text-accent">
                         {expanded ? '收起規格' : '完整規格'}
                       </button>
-                      {it.url && (
-                        <a href={it.url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+                      {safeUrl(it.url) && (
+                        <a href={safeUrl(it.url)} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
                           證交所簡介 ↗
                         </a>
                       )}

@@ -49,6 +49,20 @@ export const NUMERIC_LABEL: Record<NumericKey, string> = {
   r60: '近5年',
 };
 
+/** 外連網址只放行 http／https（2026-12-05 資安）。
+ *  新聞、重大訊息、公司網站這些網址是爬蟲抓回來的資料，萬一來源被塞了 javascript:、data: 這類網址，
+ *  點下去會在本站執行。不合格的回 undefined（連結變成不能點的文字）。
+ *  協定用瀏覽器同一套規則解析（前後空白、夾在中間的 tab／換行都會先去掉），所以 " java\tscript:" 也擋得住。 */
+export function safeUrl(u: string | null | undefined): string | undefined {
+  if (!u) return undefined;
+  try {
+    const p = new URL(u, 'https://allenchiwei.github.io/');
+    return p.protocol === 'https:' || p.protocol === 'http:' ? u : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** MoneyDJ 個別 ETF 頁；代號一律小寫。 */
 export function moneydjUrl(code: string): string {
   return `https://www.moneydj.com/ETF/X/Basic/Basic0004.xdjhtm?etfid=${code.toLowerCase()}.tw`;

@@ -29,6 +29,7 @@ import { dayLabel as newsDayLabel, timeOfDay, type NewsData } from '../lib/news'
 import type { UsPriceRow } from '../lib/usDividend';
 import { usStockNameMap, type UsStocksDataset } from '../lib/usStocks';
 import type { UsEtfDataset } from '../types';
+import { safeUrl } from '../lib/format';
 import {
   buildPortfolioXray,
   checkPortfolioCb,
@@ -1220,7 +1221,7 @@ export function PortfolioXray({ onGoPlan }: { onGoPlan: () => void }) {
                         </span>
                       </div>
                       <a
-                        href={r.filing.u}
+                        href={safeUrl(r.filing.u)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="mt-0.5 block break-words text-[12.5px] leading-snug text-muted hover:text-accent hover:underline"

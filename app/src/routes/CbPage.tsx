@@ -29,6 +29,7 @@ import { relativeTime } from '../lib/news';
 import { EmptyState } from '../components/EmptyState';
 import { StockSheet } from '../components/StockSheet';
 import { Section, Cell } from '../components/StockBoard';
+import { safeUrl } from '../lib/format';
 
 const n1 = new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const n2 = new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -504,7 +505,7 @@ function BondDetail({ b, news, asOf, fav, onFav }: {
             {filings.map((f, i) => (
               <li key={`f${i}`} className="text-[13px] leading-snug">
                 <span className="mr-1.5 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] font-semibold text-muted">重訊</span>
-                <a href={f.u} target="_blank" rel="noopener noreferrer" className="text-ink hover:text-accent hover:underline">
+                <a href={safeUrl(f.u)} target="_blank" rel="noopener noreferrer" className="text-ink hover:text-accent hover:underline">
                   {f.subject}
                 </a>
                 <span className="ml-1.5 text-[11px] text-faint">{relativeTime(f.at)}</span>
@@ -516,7 +517,7 @@ function BondDetail({ b, news, asOf, fav, onFav }: {
           <ul className="mt-2 space-y-1.5">
             {items.map((x, i) => (
               <li key={`n${i}`} className="text-[13px] leading-snug">
-                <a href={x.u} target="_blank" rel="noopener noreferrer" className="text-ink hover:text-accent hover:underline">
+                <a href={safeUrl(x.u)} target="_blank" rel="noopener noreferrer" className="text-ink hover:text-accent hover:underline">
                   {x.t}
                 </a>
                 <span className="ml-1.5 text-[11px] text-faint">{x.s}・{relativeTime(x.at)}</span>
@@ -922,7 +923,7 @@ export function CbPage() {
                 <span className="font-mono text-[12px] text-muted">{p.s}</span>
                 <span className="ml-1.5 font-semibold text-ink">{p.name}</span>
                 <span className="ml-1.5 text-[11px] text-faint">{p.ind}・{md(p.d)}</span>
-                <a href={p.u} target="_blank" rel="noopener noreferrer"
+                <a href={safeUrl(p.u)} target="_blank" rel="noopener noreferrer"
                    className="mt-0.5 block text-[12.5px] text-muted hover:text-accent hover:underline">{p.subject}</a>
               </li>
             ))}
